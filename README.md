@@ -10,7 +10,7 @@
 - PDFBox、Apache POI、Tesseract OCR 文本提取
 - Ollama `nomic-embed-text` 本地向量化
 - PostgreSQL + pgvector 语义检索
-- OpenRouter 大模型问答
+- 大模型问答（天翼 AI 开放平台 / OpenRouter，OpenAI 兼容协议）
 - NDJSON 流式输出与多轮会话历史
 - Tavily 联网搜索（可选）
 - Redis 请求限流
@@ -24,7 +24,7 @@
 | 数据访问 | Spring Data JPA、Hibernate |
 | 数据库 | PostgreSQL 16、pgvector |
 | 缓存/限流 | Redis 7 |
-| 大模型 | OpenRouter（默认 `z-ai/glm-4.5-air`） |
+| 大模型 | 天翼 AI 开放平台 `Xing4.1-Preview` 或 OpenRouter |
 | Embedding | Ollama、`nomic-embed-text` |
 | 文档解析 | PDFBox、Apache POI、Tess4J |
 | 前端 | React 18、TypeScript、Vite 5 |
@@ -42,7 +42,7 @@
 用户提问
   → 向量召回相关片段
   → 组合知识片段与对话历史
-  → OpenRouter 生成回答
+  → 大模型（TeleAI / OpenRouter）生成回答
   → NDJSON 流式返回前端
 ```
 
@@ -50,7 +50,7 @@
 
 - JDK 17 或更高版本
 - Docker Desktop（推荐用于 PostgreSQL、Redis 和 Ollama）
-- OpenRouter API Key
+- 天翼 AI 开放平台 API Key 或 OpenRouter API Key（二选一）
 - Tesseract OCR（仅图片 OCR 需要）
 - Tavily API Key（仅联网搜索需要）
 
@@ -76,23 +76,31 @@ Compose 会启动：
 - Redis：`localhost:6379`
 - Ollama：`localhost:11434`
 
-### 3. 配置环境变量
+### 3. 配置大模型 Key
 
-复制 `.env.example`，并至少设置 `OPENROUTER_API_KEY`。注意：Spring Boot 不会自动读取 `.env` 文件；它主要作为配置清单使用，请把变量导入当前终端。
+把 `.env.example` 复制为项目根目录下的 `.env`，至少填入 `OPENROUTER_API_KEY`：
+
+```bash
+cp .env.example .env
+```
+
+`application.yml` 中已声明 `spring.config.import: optional:file:./.env[.properties]`，Spring Boot 启动时会自动加载根目录的 `.env`，因此**只需填一次，不必每次在终端 export**。该文件已被 `.gitignore` 排除。
+
+优先级：终端环境变量 > `.env` > `application.yml` 中的默认值。需要临时覆盖（例如切换模型）时才用终端变量：
 
 PowerShell：
 
 ```powershell
-$env:OPENROUTER_API_KEY="你的 OpenRouter Key"
-$env:TAVILY_API_KEY="你的 Tavily Key" # 可选
+$env:OPENROUTER_MODEL="z-ai/glm-4.5-air"
 ```
 
 Bash：
 
 ```bash
-export OPENROUTER_API_KEY="你的 OpenRouter Key"
-export TAVILY_API_KEY="你的 Tavily Key" # 可选
+export OPENROUTER_MODEL="z-ai/glm-4.5-air"
 ```
+
+> 注意 `.env` 的相对路径基于进程工作目录。如果在项目目录之外启动 jar，请改用绝对路径或直接设置环境变量。
 
 ### 4. 启动应用
 
@@ -155,8 +163,14 @@ frontend/src
 
 | 环境变量 | 默认值 | 说明 |
 | --- | --- | --- |
-| `OPENROUTER_API_KEY` | 无 | OpenRouter Key，必填 |
-| `OPENROUTER_MODEL` | `z-ai/glm-4.5-air` | 大模型 slug |
+| `LLM_PROVIDER` | 空（自动） | `teleai` / `openrouter`；留空则按已配置的 Key 自动选择，两家都填时优先 TeleAI |
+| `TELAI_API_KEY` | 空 | 天翼 AI 开放平台 Key，与 `OPENROUTER_API_KEY` 二选一 |
+| `TELAI_MODEL` | `Xing4.1-Preview` | 可选 `Xing4.0-29B-A4B` / `TeleChat3-438B-A24B` / `Xing4.1-Preview`，区分大小写 |
+| `LLM_DISABLE_THINKING` | `true` | 仅 TeleAI 生效，关闭深度思考 |
+| `LLM_MAX_TOKENS` | `800` | 生成上限（TeleAI 下发为 `max_completion_tokens`，含思考 token） |
+| `LLM_TEMPERATURE` | `0.2` | 采样温度 |
+| `OPENROUTER_API_KEY` | 空 | OpenRouter Key，与 `TELAI_API_KEY` 二选一 |
+| `OPENROUTER_MODEL` | `baidu/ernie-5.5-flash-preview:free` | 大模型 slug（写进 `.env` 即可，无需改代码） |
 | `TAVILY_API_KEY` | 空 | Tavily 联网搜索 Key |
 | `DB_URL` | `jdbc:postgresql://localhost:5432/ai_kb` | 数据库地址 |
 | `DB_USERNAME` | `postgres` | 数据库用户名 |
@@ -170,22 +184,56 @@ frontend/src
 
 生产环境请务必修改数据库密码，不要使用默认值。
 
+## 模型提供方切换
+
+`LlmService` 支持两个 OpenAI 兼容的 Chat Completions 服务，切换只需改 `.env`，无需改代码：
+
+| provider | 端点 | 说明 |
+| --- | --- | --- |
+| `teleai` | `https://api-maas.teleai.com.cn/v1/chat/completions` | 天翼 AI 开放平台，Bearer 鉴权；`max_tokens` 已弃用，下发 `max_completion_tokens` |
+| `openrouter` | `https://openrouter.ai/api/v1/chat/completions` | 保留原有行为，额外带 `HTTP-Referer` / `X-Title` 归因头 |
+
+选择规则：`LLM_PROVIDER` 显式指定优先；留空时按已配置的 Key 自动判断，`TELAI_API_KEY` 有值即走 TeleAI。启动日志会打印实际生效的组合：
+
+```text
+LLM provider=teleai, model=Xing4.1-Preview, endpoint=https://api-maas.teleai.com.cn/v1/chat/completions,
+    apiKey=configured (32 chars), thinking=off
+```
+
+切到天翼：
+
+```bash
+# .env
+LLM_PROVIDER=teleai
+TELAI_API_KEY=你的Key
+TELAI_MODEL=Xing4.1-Preview
+```
+
+关键差异（已在代码中处理）：
+
+1. **深度思考**：`Xing4.1-Preview` 默认开启思考并返回 `reasoning_content`，会抢占输出 token 且显著拉长首字延迟。本项目默认下发 `chat_template_kwargs.enable_thinking=false`，需要思考时置 `LLM_DISABLE_THINKING=false`。
+2. **输出上限字段**：TeleAI 用 `max_completion_tokens`（含思考 token），OpenRouter 沿用 `max_tokens`。
+3. **错误体位置**：TeleAI 网关错误为非流式 JSON（HTTP 401 等），流式出错时以 `data:` 下发 `error` 对象，客户端已做前置判断，不会把它误当正文。
+4. **SSE 协议**：纯 `data:` 行，无 `event:` 行，结束标识 `data: [DONE]`，与现有解析器一致。
+
+> 天翼平台另有 Anthropic Messages（`/v1/messages`，`event:`+`data:` 成对）与 Responses（`/v1/responses`）两种协议入口。本项目采用第一种 Chat Completions 格式：它与现有代码结构一致，且三端共用同一批模型与 API Key，后续如需 Anthropic 格式需另写一个解析适配器。
+
 ## 主要 API
 
-| 方法 | 路径 | 用途 |
-| --- | --- | --- |
-| POST | `/api/auth/register` | 注册 |
-| POST | `/api/auth/login` | 登录 |
-| GET | `/api/auth/me` | 当前用户 |
-| POST | `/api/kbs` | 创建知识库 |
-| GET | `/api/kbs` | 知识库列表 |
-| POST | `/api/documents/upload` | 上传知识库文档 |
-| GET | `/api/documents` | 文档列表 |
-| POST | `/api/vector/build` | 构建向量 |
-| GET | `/api/vector/search` | 向量搜索 |
-| GET | `/api/rag/ask` | 普通问答 |
-| GET | `/api/rag/ask/stream` | NDJSON 流式问答 |
-| GET | `/api/sessions` | 会话列表 |
+| 方法 | 路径                       | 用途 |
+| --- |--------------------------| --- |
+| POST | `/api/auth/register`     | 注册 |
+| POST | `/api/auth/login`        | 登录 |
+| GET | `/api/auth/me`           | 当前用户 |
+| POST | `/api/kbs`               | 创建知识库 |
+| GET | `/api/kbs`               | 知识库列表 |
+| POST | `/api/files/upload`      | 上传知识库文档 |
+| GET | `/api/files`             | 文档列表 |
+| POST | `/api/vector/build`      | 构建向量 |
+| GET | `/api/vector/search`     | 向量搜索 |
+| GET | `/api/rag/ask`           | 普通问答 |
+| GET | `/api/rag/ask/stream`    | NDJSON 流式问答 |
+| GET | `/api/sessions`          | 会话列表 |
 | GET | `/api/web-search/search` | 联网搜索 |
 
 需要登录的请求使用：
@@ -209,6 +257,24 @@ Windows：
 ```powershell
 .\mvnw.cmd test
 ```
+
+### RAG 评测脚本
+
+`scripts/rag-eval.mjs` 需要登录 token。为避免每次手工复制，在 `.env` 里填写一次评测账号：
+
+```bash
+RAG_USERNAME=你的用户名
+RAG_PASSWORD=你的密码
+```
+
+之后直接运行即可，脚本会按 `RAG_TOKEN` 环境变量 → `.cache/rag-token.json` 缓存 → 账号密码自动登录 的顺序取 token，并在 token 失效时自动重新登录：
+
+```bash
+node scripts/rag-eval.mjs
+node scripts/rag-eval.mjs --kb-id 1 --top-k 3
+```
+
+> 服务端 token 有效期 7 天，且同一账号重新登录会让旧 token 作废；脚本启动时会调用 `/api/auth/me` 预检并自动续期。
 
 ## 常见问题
 
