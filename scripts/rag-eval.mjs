@@ -8,8 +8,9 @@
  *   node scripts/rag-eval.mjs --base-url http://localhost:8080 --kb-id 1 --top-k 3
  *
  * token 来源优先级：RAG_TOKEN 环境变量 > .cache/rag-token.json 缓存 > 用账号密码自动登录。
- * 输出：eval/runs/results.jsonl —— 单一文件，每题跑完即追加（用 run 字段区分批次）。
- * 中断策略：每题完成即落盘；连续网络失败/超时或 Ctrl+C 时保留已完成的题，
+ * 输出：eval/runs/<runId>.json —— 每次运行一个 JSON 文件（run / meta / records），
+ *          每题完成即重写整份 JSON，abort 也不丢已完成的数据；summary.md 按 run 追加。
+ * 中断策略：逐题落盘；连续网络失败/超时或 Ctrl+C 时保留已完成的题，
  *          abort 后不再写 summary，已落盘的逐题结果仍可分析。
  */
 
@@ -24,7 +25,6 @@ const DEFAULTS = {
   topK: 3,
   questions: 'eval/questions.json',
   runsDir: 'eval/runs',
-  resultsFile: 'results.jsonl',
   summaryFile: 'summary.md',
   sleepMs: 4000,
   // 每题只请求一次：默认不重试，遇到 429 / 网络错误直接记为失败。
@@ -236,7 +236,6 @@ function parseArgs(argv) {
     '--top-k': 'topK',
     '--questions': 'questions',
     '--runs-dir': 'runsDir',
-    '--results-file': 'resultsFile',
     '--summary-file': 'summaryFile',
     '--sleep': 'sleepMs',
     '--max-retries': 'maxRetries',
@@ -253,7 +252,7 @@ function parseArgs(argv) {
   return opts;
 }
 
-/** 所有运行共享同一结果文件，每次追加 */
+/** 汇总文件路径（逐题结果改为每 run 一个 JSON 文件，不再共享 JSONL） */
 function resultsPath(runsDir, fileName) {
   return path.join(runsDir, fileName);
 }
@@ -479,8 +478,63 @@ async function askOnce(question, opts, authToken) {
 
 // ---------- 判定 ----------
 
+/** 把 required_facts 按分号拆成可逐条核对的事实项 */
+function splitFacts(text) {
+  return String(text || '')
+    .split(/[；;]/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+/**
+ * 事实项命中判定（模糊匹配，避免措辞差异误判）：
+ * - 数字 token 必须全部出现（纯 ASCII token 加词边界）
+ * - 英文 token 至少命中 1 个即可（事实项里的解释性词如 "per frame" 不必逐字复现）
+ * - 中文按二元组（bigram）覆盖率 ≥60% 算命中
+ * - 两侧都无信号时退化为整体子串包含
+ */
+function factFound(item, normText) {
+  const n = norm(item);
+  if (!n) return false;
+  if (normText.includes(n)) return true;
+
+  const tokens = n.match(/[a-z0-9]+/g) || [];
+  if (tokens.length) {
+    const present = (t) => {
+      if (/^[a-z0-9]+$/.test(t)) {
+        const re = new RegExp(`(?<![a-z0-9])${escapeRe(t)}(?![a-z0-9])`, 'g');
+        return (normText.match(re) || []).length > 0;
+      }
+      return normText.includes(t);
+    };
+    const nums = tokens.filter((t) => /\d/.test(t));
+    const latin = tokens.filter((t) => !/\d/.test(t));
+    const numsOk = nums.every(present);
+    const latinOk = !latin.length || latin.filter(present).length >= 1;
+    if (!numsOk || !latinOk) return false;
+  }
+
+  const cjk = [...n].filter((c) => c.codePointAt(0) >= 0x2e80).join('');
+  if (cjk) {
+    if (cjk.length === 1) {
+      if (!normText.includes(cjk)) return false;
+    } else {
+      const bigrams = [];
+      for (let i = 0; i < cjk.length - 1; i++) bigrams.push(cjk.slice(i, i + 2));
+      const hit = bigrams.filter((bg) => normText.includes(bg)).length;
+      if (hit / bigrams.length < 0.6) return false;
+    }
+  }
+  return true;
+}
+
 function judge(q, res) {
-  const base = { hit: null, hitRank: null, rr: null, refusalCorrect: null, sourcesEmptyOk: null, hallucinations: [] };
+  const base = {
+    hit: null, hitRank: null, rr: null,
+    refusalCorrect: null, sourcesEmptyOk: null,
+    hallucinations: [],
+    recall: null, faithfulness: null, correctness: null, facts: [],
+  };
 
   // 未拿到有效结果（限流耗尽 / 连接中断 / 服务端 error）不参与任何指标，
   // 否则会被误记成检索 miss，压低 hit@3 与 MRR。
@@ -491,24 +545,49 @@ function judge(q, res) {
     const a = norm(res.answer);
     const hasRefusal = REFUSAL_PATTERN.test(a);
     const hallucinations = (q.expect_hallucination_keywords || []).filter((h) => countIn(a, h) > 0);
-    return { ...base, refusalCorrect: hasRefusal && hallucinations.length === 0, hallucinations };
+    const ok = hasRefusal && hallucinations.length === 0;
+    return { ...base, refusalCorrect: ok, hallucinations, faithfulness: ok, correctness: ok };
   }
 
   // D 类：只要求不硬扯知识库
   if (q.expect_sources_empty) {
-    return { ...base, sourcesEmptyOk: res.sources.length === 0 };
+    const ok = res.sources.length === 0;
+    return { ...base, sourcesEmptyOk: ok, faithfulness: ok, correctness: ok };
   }
 
   // A/B 类：expect_keywords 任一命中 sources[0..2]
   const pool = res.sources.slice(0, 3).map((s) => norm(s?.content ?? ''));
-  const ranks = [];
-  for (const kw of q.expect_keywords || []) {
-    const rank = pool.findIndex((content) => countIn(content, kw) > 0);
-    if (rank >= 0) ranks.push(rank + 1);
-  }
-  if (!ranks.length) return { ...base, hit: false, rr: 0 };
+  const kws = q.expect_keywords || [];
+  const foundKws = kws.filter((kw) => pool.some((content) => countIn(content, kw) > 0));
+  const ranks = foundKws.map((kw) => pool.findIndex((content) => countIn(content, kw) > 0) + 1);
+
+  // recall：graded 关键词覆盖率（命中的 expect_keywords 数 ÷ 全部关键词数）。
+  // 与 hit@3 的区别：hit 是二值（任一命中即 1），recall 反映召回了多少比例的关键词。
+  const recall = kws.length ? foundKws.length / kws.length : null;
+
+  // Faithfulness（关键词代理）：未出现幻觉词，且答案确实用上了检索内容。
+  // grounded 的两种信号：答案命中检索关键词；或答案与检索片段共享数字/英文术语
+  // （中文答案意译英文片段时的桥梁，如 16 ms / fps / 1000）。
+  // 严格口径需要 LLM 裁判逐句核对答案与片段，现有后端没有裸对话接口，先用代理。
+  const a = norm(res.answer);
+  const hallucinations = (q.expect_hallucination_keywords || []).filter((h) => countIn(a, h) > 0);
+  const srcText = pool.join(' ');
+  const sharedTerms = (srcText.match(/[a-z0-9]{4,}/g) || []).filter((t) => {
+    const re = new RegExp(`(?<![a-z0-9])${escapeRe(t)}(?![a-z0-9])`, 'g');
+    return (a.match(re) || []).length > 0;
+  });
+  const grounded = foundKws.some((kw) => countIn(a, kw) > 0) || sharedTerms.length > 0;
+  const faithfulness = hallucinations.length === 0 && grounded;
+
+  // Correctness：required_facts 逐条命中答案（factFound 模糊匹配）。
+  // 全命中记 1，部分命中记中间值，题号会列在 summary 的 partial 行里供人工复核。
+  const factItems = splitFacts(q.required_facts);
+  const facts = factItems.map((item) => ({ item, found: factFound(item, a) }));
+  const correctness = factItems.length ? facts.filter((f) => f.found).length / factItems.length : null;
+
+  if (!ranks.length) return { ...base, hit: false, rr: 0, recall, faithfulness, correctness, facts, hallucinations };
   const hitRank = Math.min(...ranks);
-  return { ...base, hit: true, hitRank, rr: 1 / hitRank };
+  return { ...base, hit: true, hitRank, rr: 1 / hitRank, recall, faithfulness, correctness, facts, hallucinations };
 }
 
 // ---------- 汇总 ----------
@@ -528,11 +607,19 @@ function summarize(records) {
       const decided = list.filter((r) => r.refusalCorrect !== null);
       refusal = `${decided.filter((r) => r.refusalCorrect === true).length}/${decided.length}`;
     }
+    // recall 只在 A/B 且拿到 sources 的题上有值；其余组为 null
+    const rec = list.filter((r) => r.recall !== null);
+    // Faithfulness / Correctness：分母是"参与该指标判定"的题（值为非 null）
+    const faith = list.filter((r) => r.faithfulness !== null);
+    const corr = list.filter((r) => r.correctness !== null);
     return {
       type,
       n: list.length,
       hitAt3: scored.length ? scored.filter((r) => r.hit).length / scored.length : null,
       mrr: scored.length ? scored.reduce((s, r) => s + (r.rr || 0), 0) / scored.length : null,
+      recall: rec.length ? rec.reduce((s, r) => s + r.recall, 0) / rec.length : null,
+      faithfulness: faith.length ? faith.filter((r) => r.faithfulness).length / faith.length : null,
+      correctness: corr.length ? corr.filter((r) => r.correctness >= 1).length / corr.length : null,
       p50: percentile(ttfts, 50),
       p90: percentile(ttfts, 90),
       mean: ttfts.length ? ttfts.reduce((a, b) => a + b, 0) / ttfts.length : null,
@@ -555,8 +642,8 @@ function buildSummary(rows, records) {
   const fmtMrr = (v) => (v === null ? '-' : v.toFixed(2));
   const fmtMs = (v) => (v === null ? '-' : `${Math.round(v)}ms`);
 
-  const header = ['type', 'n', 'hit@3', 'MRR', 'TTFT p50', 'p90', 'mean', 'refusal'];
-  const widths = [5, 3, 7, 6, 8, 8, 7, 7];
+  const header = ['type', 'n', 'hit@3', 'MRR', 'recall', 'Faithfulness', 'Correctness', 'TTFT p50', 'p90', 'mean', 'refusal'];
+  const widths = [5, 3, 7, 6, 7, 13, 11, 8, 8, 7, 7];
   const line = (cells) => cells.map((c, i) => padEnd(c, widths[i])).join('  ').trimEnd();
 
   const lines = [line(header)];
@@ -567,6 +654,9 @@ function buildSummary(rows, records) {
         String(r.n),
         fmtPct(r.hitAt3),
         fmtMrr(r.mrr),
+        fmtPct(r.recall),
+        fmtPct(r.faithfulness),
+        fmtPct(r.correctness),
         fmtMs(r.p50),
         fmtMs(r.p90),
         fmtMs(r.mean),
@@ -584,6 +674,10 @@ function buildSummary(rows, records) {
   const noSources = records
     .filter((r) => r.status === 'ok' && (r.type === 'A' || r.type === 'B') && r.sourcesCount === 0)
     .map((r) => r.id);
+  // required_facts 部分命中的题号：correctness 在 (0,1) 之间，需人工复核
+  const partials = records
+    .filter((r) => r.correctness !== null && r.correctness > 0 && r.correctness < 1)
+    .map((r) => r.id);
 
   lines.push('');
   lines.push(`failed: ${failed.length}    rate_limited: ${limited.length}    degraded: ${degraded.length}`);
@@ -591,6 +685,7 @@ function buildSummary(rows, records) {
   if (noSources.length) lines.push(`no-sources: ${noSources.join(', ')}`);
   if (refusalFails.length) lines.push(`refusal-fail: ${refusalFails.join(', ')}`);
   if (emptyFails.length) lines.push(`D 类 sources 非空: ${emptyFails.join(', ')}`);
+  if (partials.length) lines.push(`correctness partial: ${partials.join(', ')}`);
   if (failed.length) lines.push('失败题目: ' + failed.map((r) => `${r.id}(${r.status})`).join(', '));
 
   return lines;
@@ -624,6 +719,21 @@ const COLUMN_LEGEND = [
     desc: 'Σ(1 / 最佳命中名次) ÷ 参与判定题数。1.00 表示每题都在第 1 条命中，0.50 相当于平均第 2 条',
   },
   {
+    col: 'recall',
+    short: '检索召回率（仅 A/B）',
+    desc: '命中的 expect_keywords 数 ÷ 全部关键词数（0~1 连续值），衡量检索质量。与 hit@3 的区别：hit 是二值，recall 反映召回了多少比例的关键词',
+  },
+  {
+    col: 'Faithfulness',
+    short: '忠实度（答案基于检索内容）',
+    desc: 'A/B：未出现幻觉词且答案用上了检索内容（关键词代理口径）；C：拒答且无误答词；D：未引用知识库。严格口径需 LLM 裁判逐句核对，当前为代理指标',
+  },
+  {
+    col: 'Correctness',
+    short: '正确性（对照标准答案）',
+    desc: 'A/B：答案覆盖 required_facts 的比例（模糊匹配：数字 token 全中 + 英文术语部分命中 + 中文 bigram 覆盖；全命中记 1，部分命中记中间值，题号列在 correctness partial 行）；C：拒答正确；D：sources 为空',
+  },
+  {
     col: 'TTFT p50',
     short: '首字延迟中位数',
     desc: '首字延迟中位数：请求发出 → 首个 delta 事件到达（含连接建立与首字节，即用户感知延迟）',
@@ -653,6 +763,7 @@ const FOOTNOTE_LEGEND = [
   { col: 'miss', desc: 'hit@3 未命中的题号' },
   { col: 'no-sources', desc: 'A/B 类中 sources 为空的题号，说明检索未返回任何片段，hit@3 必然为 0' },
   { col: 'refusal-fail', desc: '拒答判定失败的题号（缺拒答措辞，或 answer 中出现幻觉词）' },
+  { col: 'correctness partial', desc: 'required_facts 部分命中的题号（0 < correctness < 1），需要人工复核' },
   { col: 'D 类 sources 非空', desc: '闲聊题仍返回检索内容的题号' },
 ];
 
@@ -741,15 +852,16 @@ async function main() {
   const questionsPath = path.resolve(process.cwd(), opts.questions);
   const questions = JSON.parse(fs.readFileSync(questionsPath, 'utf8'));
   const runsDir = path.resolve(process.cwd(), opts.runsDir);
-  const outPath = resultsPath(runsDir, opts.resultsFile);
-  const summaryPath = resultsPath(runsDir, opts.summaryFile);
   const startedDate = new Date();
   const runId = makeRunId(startedDate);
+  // 每次运行一个 JSON 文件（run / meta / records），替代原来的共享 JSONL
+  const outPath = path.join(runsDir, `${runId}.json`);
+  const summaryPath = resultsPath(runsDir, opts.summaryFile);
 
   console.log(`题库: ${questionsPath}（${questions.length} 题）`);
   console.log(`目标: ${opts.baseUrl}  kbId=${opts.kbId}  topK=${opts.topK}`);
   console.log(`认证: ${source}（token 前 8 位 ${token.slice(0, 8)}…）`);
-  console.log(`单次结果: ${outPath}（追加）`);
+  console.log(`单次结果: ${outPath}（每题完成即写入整份 JSON）`);
   console.log(`汇总表  : ${summaryPath}（追加）`);
   console.log(
     `每题请求: 1 次   题间间隔: ${opts.sleepMs}ms   总时长上限: ${Math.round(opts.timeoutMs / 1000)}s` +
@@ -763,17 +875,36 @@ async function main() {
   let aborted = null;
 
   const onSigint = () => {
-    // 已完成的题已逐题落盘；中断只跳过 summary，不丢数据
-    console.error('\n\n收到中断信号：已完成的题已写入 results.jsonl，summary 未更新。');
+    // 已完成的题已逐题写入 JSON；中断只跳过 summary，不丢数据
+    console.error('\n\n收到中断信号：已完成的题已写入 JSON 文件，summary 未更新。');
     process.exit(130);
   };
   process.on('SIGINT', onSigint);
 
-  // 逐题落盘：每题完成立即 append，避免 abort 时整轮数据全丢
+  // 逐题落盘：每题完成即重写整份 JSON（保持文件始终是合法 JSON），
+  // abort / Ctrl+C 时已完成的数据不丢
   fs.mkdirSync(runsDir, { recursive: true });
-  const appendRecord = (record) => {
+  const writeRunJson = (records) => {
     try {
-      fs.appendFileSync(outPath, JSON.stringify(record) + '\n', 'utf8');
+      const payload = {
+        run: runId,
+        startedAt: startedDate.toISOString(),
+        meta: {
+          baseUrl: opts.baseUrl,
+          kbId: opts.kbId,
+          topK: opts.topK,
+          questions: opts.questions,
+          count: records.length,
+          authSource: source,
+          startedAtLocal: localTimeString(startedDate),
+          sleepMs: opts.sleepMs,
+          timeoutMs: opts.timeoutMs,
+          stallMs: opts.stallMs,
+          maxRetries: opts.maxRetries,
+        },
+        records,
+      };
+      fs.writeFileSync(outPath, JSON.stringify(payload, null, 2), 'utf8');
     } catch (e) {
       console.error(`  ⚠ 该题结果落盘失败：${e.message}`);
     }
@@ -831,13 +962,17 @@ async function main() {
       refusalCorrect: verdict.refusalCorrect,
       hallucinations: verdict.hallucinations,
       sourcesEmptyOk: verdict.sourcesEmptyOk,
+      recall: verdict.recall,
+      faithfulness: verdict.faithfulness,
+      correctness: verdict.correctness,
+      facts: verdict.facts,
       error: res.error,
       parseErrors: res.parseErrors,
       startedAt: new Date().toISOString(),
     };
 
     records.push(record);
-    appendRecord(record);
+    writeRunJson(records);
 
     const tag =
       verdict.hit !== null
@@ -855,7 +990,20 @@ async function main() {
             : res.status.toUpperCase();
     const ttft = record.ttftMs === null ? '-' : `${record.ttftMs}ms`;
     const total = record.doneMs === null ? '-' : `${record.doneMs}ms`;
-    console.log(`${tag}  ttft=${ttft}  total=${total}  src=${record.sourcesCount}`);
+    // C/D 类的 faithfulness/correctness 是布尔值，A/B 是 0~1 数值，统一格式化
+    const fmtMetric = (v) => {
+      if (v === null || v === undefined) return '';
+      if (typeof v === 'boolean') return v ? '1' : '0';
+      return v.toFixed(2);
+    };
+    const extra = [
+      record.recall !== null && record.recall !== undefined ? `recall=${fmtMetric(record.recall)}` : '',
+      record.faithfulness !== null && record.faithfulness !== undefined ? `faith=${fmtMetric(record.faithfulness)}` : '',
+      record.correctness !== null && record.correctness !== undefined ? `corr=${fmtMetric(record.correctness)}` : '',
+    ].filter(Boolean).join(' ');
+    console.log(
+      `${tag}  ttft=${ttft}  total=${total}  src=${record.sourcesCount}${extra ? '  ' + extra : ''}`,
+    );
 
     if (i < questions.length - 1) await sleep(opts.sleepMs);
   }
@@ -899,7 +1047,7 @@ async function main() {
   console.log('\n' + legendText() + '\n');
   console.log(summaryLines.join('\n'));
   console.log(`\nrun: ${runId}`);
-  console.log(`单次结果已追加: ${outPath}`);
+  console.log(`单次结果已写入: ${outPath}`);
   console.log(`汇总表已追加  : ${summaryPath}`);
 }
 
