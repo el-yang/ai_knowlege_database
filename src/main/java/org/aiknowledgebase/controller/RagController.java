@@ -139,16 +139,31 @@ public class RagController {
                     .body(body);
         }
 
-        StreamingResponseBody body = outputStream -> ragService.streamAsk(
-                currentUser.getId(),
-                knowledgeBaseId,
-                question,
-                topK,
-                sessionId,
-                uploadedFileId,
-                webSearch,
-                (type, data) -> writeStreamEvent(outputStream, type, data)
-        );
+        StreamingResponseBody body = outputStream -> {
+            try {
+                ragService.streamAsk(
+                        currentUser.getId(),
+                        knowledgeBaseId,
+                        question,
+                        topK,
+                        sessionId,
+                        uploadedFileId,
+                        webSearch,
+                        (type, data) -> writeStreamEvent(outputStream, type, data)
+                );
+            } catch (Exception e) {
+                // 流内任意异常：写一条 error 事件 + done，给客户端一个可解析的尾段。
+                // 不再向上抛，避免 GlobalExceptionHandler 接住 Map 后因为 x-ndjson
+                // 没有 MessageConverter 而序列化失败 → 又抛 HttpMessageNotWritableException → 死循环。
+                System.err.println("RagController streamAsk failed: " + e);
+                try {
+                    writeStreamEvent(outputStream, "error", "服务端流式异常：" + e.getMessage());
+                    writeStreamEvent(outputStream, "done", "done");
+                } catch (Exception ignored) {
+                    // 写不进去就算了，客户端已断
+                }
+            }
+        };
 
         return ResponseEntity.ok()
                 .contentType(MediaType.parseMediaType("application/x-ndjson"))

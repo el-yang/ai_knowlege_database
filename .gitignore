@@ -3,6 +3,7 @@ target/
 .env
 .env.*
 !.env.example
+.cache/
 *.log
 src/main/java/apikey.txt
 .mvn/wrapper/maven-wrapper.jar

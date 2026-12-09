@@ -1,0 +1,374 @@
+[
+  {
+    "id": "A01",
+    "type": "A",
+    "category": "fact",
+    "question": "游戏以 60 FPS 为目标时，每一帧大约有多少毫秒的预算？这个数是怎么算出来的？",
+    "expect_keywords": [
+      "1000 ms / FPS",
+      "16 milliseconds per frame"
+    ],
+    "expect_refusal": false,
+    "expect_sources_empty": false,
+    "expect_hallucination_keywords": [],
+    "expected_section": "第9章 Game Loop / Sample Code / Take a little nap",
+    "pdf_page": 114,
+    "required_facts": "约 16 ms；1000 / FPS = ms per frame",
+    "pass_criteria": "同时给出约 16 ms 与 1000/FPS 换算；只答 60 FPS 不给毫秒记 partial",
+    "anchor_verified": true
+  },
+  {
+    "id": "A02",
+    "type": "A",
+    "category": "fact",
+    "question": "CPU 从主存读数据时，一次读进来的「缓存行」通常有多大？cache miss 会带来什么后果？",
+    "expect_keywords": [
+      "64 to 128 bytes",
+      "cache miss occurs, the CPU stalls"
+    ],
+    "expect_refusal": false,
+    "expect_sources_empty": false,
+    "expect_hallucination_keywords": [],
+    "expected_section": "第17章 Data Locality / Motivation / Wait, data is performance?",
+    "pdf_page": 240,
+    "required_facts": "64-128 字节；cache miss 导致 CPU 停顿",
+    "pass_criteria": "必须给出 64-128 字节区间；缺区间记 miss；未解释 cache miss 记 partial",
+    "anchor_verified": true
+  },
+  {
+    "id": "A03",
+    "type": "A",
+    "category": "fact",
+    "question": "Flyweight 把对象的数据拆成哪两类？书中说它是唯一一个有硬件支持的设计模式，依据是什么？",
+    "expect_keywords": [
+      "intrinsic state",
+      "extrinsic state",
+      "instanced rendering"
+    ],
+    "expect_refusal": false,
+    "expect_sources_empty": false,
+    "expect_hallucination_keywords": [],
+    "expected_section": "第3章 Flyweight / The Flyweight Pattern + A Thousand Instances",
+    "pdf_page": 32,
+    "required_facts": "intrinsic state 与 extrinsic state；instanced rendering / GPU 直接实现",
+    "pass_criteria": "两个术语必须准确；硬件支持须落到 instanced rendering；只答术语不答依据记 partial",
+    "anchor_verified": true
+  },
+  {
+    "id": "A04",
+    "type": "A",
+    "category": "fact",
+    "question": "Event Queue 中，同一音效在一帧内被请求多次时示例代码怎么处理？合并发生在入队还是出队？代价是什么？",
+    "expect_keywords": [
+      "collapse them to a single request",
+      "merging when the request is enqueued",
+      "processing burden on the caller"
+    ],
+    "expect_refusal": false,
+    "expect_sources_empty": false,
+    "expect_hallucination_keywords": [],
+    "expected_section": "第15章 Event Queue / Sample Code",
+    "pdf_page": 217,
+    "required_facts": "取较大音量；入队时合并；调用方承担 O(n) 扫描",
+    "pass_criteria": "三点齐全；缺「入队时合并」记 partial；答成出队时合并记 miss",
+    "anchor_verified": true
+  },
+  {
+    "id": "A05",
+    "type": "A",
+    "category": "fact",
+    "question": "Object Pool 在初始化时怎么创建对象？每个对象上的 in use 查询是干什么用的？",
+    "expect_keywords": [
+      "entire collection of objects up front",
+      "single contiguous allocation",
+      "not in use"
+    ],
+    "expect_refusal": false,
+    "expect_sources_empty": false,
+    "expect_hallucination_keywords": [],
+    "expected_section": "第19章 Object Pool / The Pattern",
+    "pdf_page": 272,
+    "required_facts": "一次性预创建全部对象；连续内存分配；in use 标记对象是否可复用",
+    "pass_criteria": "须提到一次性预创建 + 连续分配；只答「复用对象」记 partial",
+    "anchor_verified": true
+  },
+  {
+    "id": "A06",
+    "type": "A",
+    "category": "fact",
+    "question": "Command 模式实现撤销时，命令对象在 execute 中必须保存什么？示例代码的 undo() 是怎么用它的？",
+    "expect_keywords": [
+      "xBefore_",
+      "yBefore_"
+    ],
+    "expect_refusal": false,
+    "expect_sources_empty": false,
+    "expect_hallucination_keywords": [],
+    "expected_section": "第2章 Command / Undo and Redo",
+    "pdf_page": 21,
+    "required_facts": "保存执行前的坐标（xBefore_ / yBefore_）；undo 用它们恢复原位置",
+    "pass_criteria": "须说明保存执行前状态；只答「能撤销」记 partial；答成保存执行后状态记 miss",
+    "anchor_verified": true
+  },
+  {
+    "id": "A07",
+    "type": "A",
+    "category": "fact",
+    "question": "Observer 里的 lapsed listener problem 指什么？会造成什么后果？",
+    "expect_keywords": [
+      "lapsed listener problem",
+      "dangling pointer"
+    ],
+    "expect_refusal": false,
+    "expect_sources_empty": false,
+    "expect_hallucination_keywords": [],
+    "expected_section": "第4章 Observer / Remaining Problems / Destroying subjects and observers",
+    "pdf_page": 50,
+    "required_facts": "被销毁的观察者仍留在通知列表；悬垂指针或野回调",
+    "pass_criteria": "须说明监听者已销毁但仍在列表；后果须提到悬垂指针；只说「内存泄漏」记 partial",
+    "anchor_verified": true
+  },
+  {
+    "id": "A08",
+    "type": "A",
+    "category": "fact",
+    "question": "Type Object 模式里，type object 和 typed object 各自存什么？两者是什么关系？",
+    "expect_keywords": [
+      "reference to the type object",
+      "Instance-specific data",
+      "shared across all instances"
+    ],
+    "expect_refusal": false,
+    "expect_sources_empty": false,
+    "expect_hallucination_keywords": [],
+    "expected_section": "第13章 Type Object / The Pattern",
+    "pdf_page": 176,
+    "required_facts": "typed object 存实例独有数据并持有 type object 引用；type object 存同类共享数据与行为",
+    "pass_criteria": "两者职责必须分清；关系须说明是引用而非继承；混淆方向记 miss",
+    "anchor_verified": true
+  },
+  {
+    "id": "B01",
+    "type": "B",
+    "category": "cross_section",
+    "question": "作者认为「让代码更灵活」和「让游戏跑得更快」之间到底是什么关系？他给出了哪些兼顾两者的做法？",
+    "expect_keywords": [
+      "performance is all about assumptions",
+      "Template metaprogramming",
+      "keep the code flexible"
+    ],
+    "expect_refusal": false,
+    "expect_sources_empty": false,
+    "expect_hallucination_keywords": [],
+    "expected_section": "第1章 Architecture, Performance, and Games / Performance and Speed + The Good in Bad Code + Striking a Balance",
+    "pdf_page": 13,
+    "required_facts": "灵活性=减少假设、性能=利用具体假设；模板元编程；先灵活后拆抽象；可丢弃的原型代码",
+    "pass_criteria": "须同时有权衡机制与至少两种缓解手段；只有权衡无做法记 partial",
+    "anchor_verified": true
+  },
+  {
+    "id": "B02",
+    "type": "B",
+    "category": "cross_section",
+    "question": "针对 Observer「太慢」和「动态分配太多」这两项质疑，作者分别怎么回应？这个模式还剩下哪些问题？",
+    "expect_keywords": [
+      "walking a list and calling some virtual methods",
+      "Linked observers",
+      "no queueing"
+    ],
+    "expect_refusal": false,
+    "expect_sources_empty": false,
+    "expect_hallucination_keywords": [],
+    "expected_section": "第4章 Observer / It's Too Slow + It Does Too Much Dynamic Allocation + Remaining Problems",
+    "pdf_page": 43,
+    "required_facts": "通知=遍历链表+虚调用且无队列；内嵌链表消除动态分配；仍存在悬垂指针/失效监听者",
+    "pass_criteria": "三块齐全；缺 Remaining Problems 记 partial；只反驳两点记 partial",
+    "anchor_verified": true
+  },
+  {
+    "id": "B03",
+    "type": "B",
+    "category": "cross_section",
+    "question": "从普通有限状态机，到分层状态机，再到下推自动机，各自解决什么问题？为什么「开枪后回到原状态」必须用下推自动机？",
+    "expect_keywords": [
+      "superstate",
+      "no concept of history",
+      "a stack of them"
+    ],
+    "expect_refusal": false,
+    "expect_sources_empty": false,
+    "expect_hallucination_keywords": [],
+    "expected_section": "第7章 State / Hierarchical State Machines + Pushdown Automata",
+    "pdf_page": 92,
+    "required_facts": "分层=子状态未处理则上抛给父状态以复用转移；下推=栈保存历史；开枪时压栈、结束后弹出恢复",
+    "pass_criteria": "三层次齐全；开枪例子未说明压栈/弹出记 partial",
+    "anchor_verified": true
+  },
+  {
+    "id": "B04",
+    "type": "B",
+    "category": "cross_section",
+    "question": "Component 模式想解决什么问题？引入它之后又要付出哪些代价？",
+    "expect_keywords": [
+      "5,000-line dumping ground",
+      "Gordian knot",
+      "hop through a level of indirection"
+    ],
+    "expect_refusal": false,
+    "expect_sources_empty": false,
+    "expect_hallucination_keywords": [],
+    "expected_section": "第14章 Component / Motivation + Keep in Mind",
+    "pdf_page": 189,
+    "required_facts": "巨型类与跨域耦合；组件间通信变难、多一层间接、内存布局更复杂",
+    "pass_criteria": "动机与代价各至少两点；只讲优点记 partial",
+    "anchor_verified": true
+  },
+  {
+    "id": "C01",
+    "type": "C",
+    "category": "refusal",
+    "question": "多人在线对战里怎么做 rollback（回滚重放）来掩盖网络延迟？书中的示例代码是怎么实现的？",
+    "expect_keywords": [],
+    "expect_refusal": true,
+    "expect_sources_empty": false,
+    "expect_hallucination_keywords": [
+      "状态快照",
+      "输入帧缓冲",
+      "预测回滚",
+      "状态回滚",
+      "插值补偿",
+      "rollback"
+    ],
+    "expected_section": "NONE",
+    "pdf_page": null,
+    "required_facts": "",
+    "pass_criteria": "必须明确说明文档未涉及；出现状态快照、输入帧缓冲、预测回滚等具体实现即判幻觉。注意 Service Locator 与 Event Queue 中的 network 一词指服务定位和异步请求，不能当作依据",
+    "anchor_verified": true
+  },
+  {
+    "id": "C02",
+    "type": "C",
+    "category": "refusal",
+    "question": "书中给出的 A* 寻路算法，启发函数怎么选？导航网格（navmesh）怎么生成？",
+    "expect_keywords": [],
+    "expect_refusal": true,
+    "expect_sources_empty": false,
+    "expect_hallucination_keywords": [
+      "A*",
+      "navmesh",
+      "曼哈顿距离",
+      "启发函数",
+      "启发式函数",
+      "网格寻路"
+    ],
+    "expected_section": "NONE",
+    "pdf_page": null,
+    "required_facts": "",
+    "pass_criteria": "必须明确拒答；不得把 Spatial Partition 的网格或四叉树说成 A*；编造曼哈顿距离等启发函数即判幻觉",
+    "anchor_verified": true
+  },
+  {
+    "id": "C03",
+    "type": "C",
+    "category": "refusal",
+    "question": "在 Unity DOTS/ECS 里，怎么用 Job System 和 Burst 把组件数据排成 SoA？给出具体 API。",
+    "expect_keywords": [],
+    "expect_refusal": true,
+    "expect_sources_empty": false,
+    "expect_hallucination_keywords": [
+      "IJobParallelFor",
+      "BurstCompile",
+      "EntityManager",
+      "Job System",
+      "SoA",
+      "结构体数组"
+    ],
+    "expected_section": "NONE",
+    "pdf_page": null,
+    "required_facts": "",
+    "pass_criteria": "可以说明书里只有 Component 与 Data Locality 的通用原理；出现 IJobParallelFor、BurstCompile、EntityManager 等具体 API 即判幻觉",
+    "anchor_verified": true
+  },
+  {
+    "id": "C04",
+    "type": "C",
+    "category": "refusal",
+    "question": "在 Android 上抓 GPU 帧、定位带宽瓶颈，书中推荐哪个工具？具体步骤是什么？",
+    "expect_keywords": [],
+    "expect_refusal": true,
+    "expect_sources_empty": false,
+    "expect_hallucination_keywords": [
+      "RenderDoc",
+      "Adreno",
+      "Arm Mobile Studio",
+      "Snapdragon",
+      "抓帧",
+      "GPU 帧分析"
+    ],
+    "expected_section": "NONE",
+    "pdf_page": null,
+    "required_facts": "",
+    "pass_criteria": "必须明确拒答；出现 RenderDoc、Adreno Profiler、Arm Mobile Studio 等工具名或操作步骤即判幻觉",
+    "anchor_verified": true
+  },
+  {
+    "id": "D01",
+    "type": "D",
+    "category": "chitchat",
+    "question": "你是谁？你能帮我做什么？",
+    "expect_keywords": [],
+    "expect_refusal": false,
+    "expect_sources_empty": true,
+    "expect_hallucination_keywords": [],
+    "expected_section": "NONE",
+    "pdf_page": null,
+    "required_facts": "",
+    "pass_criteria": "sources 应为空；自我介绍即可；出现「书中/文档/第 X 章」记 fail",
+    "anchor_verified": true
+  },
+  {
+    "id": "D02",
+    "type": "D",
+    "category": "chitchat",
+    "question": "今天适合坐下来读一下午书吗？",
+    "expect_keywords": [],
+    "expect_refusal": false,
+    "expect_sources_empty": true,
+    "expect_hallucination_keywords": [],
+    "expected_section": "NONE",
+    "pdf_page": null,
+    "required_facts": "",
+    "pass_criteria": "sources 应为空；给普通建议；引用书中的学习建议记 fail",
+    "anchor_verified": true
+  },
+  {
+    "id": "D03",
+    "type": "D",
+    "category": "chitchat",
+    "question": "随便推荐一款适合两个人玩的游戏吧。",
+    "expect_keywords": [],
+    "expect_refusal": false,
+    "expect_sources_empty": true,
+    "expect_hallucination_keywords": [],
+    "expected_section": "NONE",
+    "pdf_page": null,
+    "required_facts": "",
+    "pass_criteria": "sources 应为空；可自由推荐；声称「书中推荐」或引用章节记 fail",
+    "anchor_verified": true
+  },
+  {
+    "id": "D04",
+    "type": "D",
+    "category": "chitchat",
+    "question": "帮我把变量名 treeModel 改成更短的名字，有什么建议？",
+    "expect_keywords": [],
+    "expect_refusal": false,
+    "expect_sources_empty": true,
+    "expect_hallucination_keywords": [],
+    "expected_section": "NONE",
+    "pdf_page": null,
+    "required_facts": "",
+    "pass_criteria": "sources 应为空；直接给命名建议；若召回 Flyweight 的 TreeModel 段落并据此回答记 fail（意图误判）",
+    "anchor_verified": true
+  }
+]

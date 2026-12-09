@@ -4,6 +4,10 @@ server:
 spring:
   application:
     name: ai-knowledge-base
+  config:
+    # 自动加载项目根目录的 .env（按 properties 语法解析，支持 KEY=value 与 # 注释）。
+    # optional: 表示文件缺失时不报错；终端里 export 的真实环境变量优先级仍高于 .env。
+    import: "optional:file:./.env[.properties]"
   mvc:
     async:
       request-timeout: 300000
@@ -31,10 +35,23 @@ spring:
       max-file-size: 20MB
       max-request-size: 20MB
 llm:
+  # teleai | openrouter。留空则自动选择：TELAI_API_KEY 有值走 TeleAI，否则走 OpenRouter
+  provider: ${LLM_PROVIDER:}
+  # 两家共用的生成参数
+  temperature: ${LLM_TEMPERATURE:0.2}
+  max-tokens: ${LLM_MAX_TOKENS:800}
+  # 仅 TeleAI 生效：关闭深度思考（Xing4.1-Preview 默认开启，会返回 reasoning_content）
+  disable-thinking: ${LLM_DISABLE_THINKING:true}
+  # 天翼 AI 开放平台（OpenAI 兼容 Chat Completions）
+  teleai:
+    api-key: ${TELAI_API_KEY:}
+    base-url: ${TELAI_BASE_URL:https://api-maas.teleai.com.cn/v1}
+    model: ${TELAI_MODEL:Xing4.1-Preview}
+  # OpenRouter（同样走 OpenAI 兼容 Chat Completions）
   openrouter:
-    api-key: ${OPENROUTER_API_KEY}
-    base-url: https://openrouter.ai/api/v1
-    model: ${OPENROUTER_MODEL:z-ai/glm-4.5-air}
+    api-key: ${OPENROUTER_API_KEY:}
+    base-url: ${OPENROUTER_BASE_URL:https://openrouter.ai/api/v1}
+    model: ${OPENROUTER_MODEL:baidu/ernie-5.5-flash-preview:free}
 
 embedding:
   ollama:
