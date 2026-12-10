@@ -221,7 +221,6 @@ public class RagService {
         List<RagSource> sources = buildRagSources(chunks);
 
         String answer = llmService.chat(ragPrompt);
-
         saveMessage(currentSessionId, "ASSISTANT", answer);
 
         return new RagAnswerResponse(

@@ -1,0 +1,44 @@
+# .dockerignore —— 决定哪些文件不进入构建上下文（build context）
+# 两个作用：① 减少上传给 daemon 的体积；② 避免脏文件污染 COPY 层导致缓存失效。
+# 每一条都对应一个「不进镜像也没关系，进了反而有害」的目录。
+
+# ---------- 编译产物：镜像里会重新生成，带进来只会让缓存失效 ----------
+# 本地 target/ 有几百 MB 的 class 和旧 jar，COPY src 用不到它，但会让上下文变大
+target/
+# node_modules 由 npm ci 在阶段 1 重新安装；本地这份是 Windows 平台的二进制，进镜像毫无意义
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+# 仓库里提交过旧的 Vite 产物。排除后镜像里的前端只可能来自本次构建，
+# 避免出现「代码改了但页面还是旧的」这种假象
+src/main/resources/static/
+
+# ---------- 凭据：绝对不能进镜像 ----------
+# .env 里有真实的 TELAI_API_KEY / OPENROUTER_API_KEY / TAVILY_API_KEY 和数据库密码。
+# 镜像层是可被任何人 docker history / docker save 解开的，密钥写进去等于公开。
+# 运行时一律用环境变量或 compose 的 env_file 注入。
+.env
+.env.*
+
+# ---------- 版本控制与 IDE ----------
+# .git 通常几十 MB，且 COPY 后会让每一层都带上一份历史
+.git/
+.gitignore
+.gitattributes
+.idea/
+.vscode/
+*.iml
+
+# ---------- 与本镜像无关的本地文件 ----------
+# CI 配置、Agent 工作区、本地缓存、评测脚本、IDE 分析配置，都不参与构建
+.github/
+.workbuddy/
+.cache/
+eval/
+scripts/
+qodana.yaml
+compose.yaml
+README.md
+LICENSE
+
+# 注意：.mvn/ 和 mvnw 不能被排除——阶段 2 依赖 wrapper 执行 ./mvnw

@@ -1,13 +1,44 @@
 name: CI
+
+# ===========================================================================
+# 职责边界：CI 只回答一个问题 —— "这段代码合格吗"。
+# 它不碰镜像仓库、不碰服务器、不持任何部署凭据，所以在任何分支、任何 PR
+# （包括 fork 来的 PR）上跑都是安全的。
+# 部署的一切在 cd.yml，由本工作流在 main 上跑绿之后被动触发。
+# ===========================================================================
 on:
+  # 只在 main 上响应 push：这是 CD 的触发源，也是"落地后验证"的那一次。
+  #
+  # 曾经这里写成不限定分支（push 所有分支），想给分支开发更快的反馈，结果有两个副作用：
+  #   1. 一个已开 PR 的分支被 push 时，会同时收到 push 和 pull_request 两个事件，
+  #      同一提交上生成两个 check suite，job 名完全相同 —— PR 的检查面板上会出现
+  #      "CI / backend (push)" 和 "CI / backend (pull_request)" 两份，白烧一倍额度
+  #      （docker-verify 单跑一次是 7 分钟）；
+  #   2. 更糟的是分支保护里的 required status checks 是按事件区分的上下文，
+  #      两个同名 suite 并存时容易出现某一条永远停在 "Expected — Waiting for status to be reported"，
+  #      因为满足它的那次 run 被归到了另一个事件的 suite 上。空提交重跑也救不回来。
+  #
+  # 分支上的反馈改用 draft PR 获取：推上去就开一个 Draft PR，CI 照样立刻跑，
+  # 而且只有一组 check，还能顺便看 diff。
   push:
     branches: [main]
+  # PR 目标是 main 时验证 —— 这是合并前的闸门，配合分支保护的
+  # "Require status checks" 才能挡住不合格代码。required 应该指向这一组。
   pull_request:
     branches: [main]
+
+# 同一个 ref 来了新提交，就取消上一次没跑完的 run：连推三次不会排三个队列，
+# 只保留最后一次，省 Actions 额度也省等待。
+# main 上例外（cancel-in-progress 为 false）—— main 的验证结果是 CD 的触发依据，
+# 中途被取消会让这次推送永远拿不到部署。
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   backend:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     services:
       postgres:
         image: postgres:16
@@ -31,11 +62,44 @@ jobs:
 
   frontend:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with: { node-version: 20, cache: npm, cache-dependency-path: frontend/package-lock.json }
       - run: npm ci
         working-directory: frontend
+      # 这个 script 是 "tsc --noEmit && vite build"，类型检查和打包一步到位
       - run: npm run build
         working-directory: frontend
+
+  # ===========================================================================
+  # Dockerfile 校验：只 build，不 push，也不需要任何凭据。
+  # 为什么只在 PR 上跑：
+  #   1. 日常提交改的多是 .java / .ts，全套镜像构建（node 阶段 + maven 阶段）约 3~5 分钟，不值当；
+  #   2. main 上的镜像构建由 cd.yml 负责（那里本来就是 build + push），这里再跑一遍纯属浪费；
+  #   3. PR 才是"即将交付"的时刻，此时暴露多阶段 COPY 路径错、依赖漏装最划算。
+  # ===========================================================================
+  docker-verify:
+    if: github.event_name == 'pull_request'
+    needs: [backend, frontend]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      # 启用 BuildKit。删掉这步 build 仍能成，但下面 gha 类型的缓存会失效，每次冷构建
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          push: false
+          tags: ai-kb:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          # 关掉 provenance：它会产出 manifest list，ACR 个人版兼容性差
+          provenance: false
