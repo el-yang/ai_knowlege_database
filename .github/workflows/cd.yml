@@ -94,7 +94,11 @@ jobs:
   deploy:
     needs: publish
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # 必须大于下一步 ssh-action 的 command_timeout，否则先被 job 级上限砍掉，
+    # 报错只会显示 "The job running on runner has exceeded the maximum execution time"，
+    # 看不出是拉镜像慢。这里留 45 分钟：30 分钟给 SSH 脚本（主要耗在大镜像拉取），
+    # 其余给 checkout、scp 和收尾步骤。
+    timeout-minutes: 45
     # 绑定 GitHub Environment：可以在仓库设置里加"必须人工批准"、限定分支、存环境级密钥
     environment: production
     env:
@@ -132,6 +136,12 @@ jobs:
           username: ${{ secrets.DEPLOY_USER }}
           key: ${{ secrets.DEPLOY_SSH_KEY }}
           port: ${{ secrets.DEPLOY_PORT }}
+          # 远端脚本的执行上限。默认只有 10m —— 首次拉一个数 GB 的镜像必然超时，
+          # 现象是日志停在 "Downloading 3.0xxGB" 然后 "Run Command Timeout"，
+          # 报错完全不提超时原因，容易误判成拉取失败或镜像损坏。
+          # 本次实测：10 分 3 秒被杀，且当时已下载到 3.017GB（接近完成）。
+          # 注意 docker 守护进程会保留已下载的层，所以重跑不是从零开始。
+          command_timeout: 30m
           # 把上面的 env 显式转发进远端脚本（appleboy 要求列出变量名）。
           # 注意：env 里声明了但这里没列出的变量，远端 shell 里就是空的 ——
           # compose.prod.yaml 用 ${ACR_REGISTRY}/${ACR_NAMESPACE} 拼镜像地址，
