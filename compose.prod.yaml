@@ -1,0 +1,125 @@
+# compose.prod.yaml —— 生产编排（服务器 /opt/ai-knowledge-base 下使用）
+# 与本地 compose.yaml 的区别：
+#   1. app 用 ACR 里的镜像，不在这里 build
+#   2. 数据库/缓存/模型服务一律不对主机暴露端口，只有 app 通过内网服务名访问
+#   3. app 只绑 127.0.0.1:8080，外部流量必须经 Nginx
+# 用法：IMAGE_TAG=<git sha> docker compose -f compose.prod.yaml up -d
+name: ai-knowledge-base
+
+# 日志上限：json-file 默认无限增长，2C2G 的小机器上一周就能把磁盘写满
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  app:
+    # 镜像由 CI 推送到 ACR，tag 是 git sha；本地调试时可 IMAGE_TAG=latest
+    image: ${ACR_REGISTRY}/${ACR_NAMESPACE}/ai-knowledge-base:${IMAGE_TAG:-latest}
+    container_name: ai-kb-app
+    # 关键：只绑回环地址。写 "8080:8080" 会绑到 0.0.0.0，
+    # 绕过 Nginx 直接暴露给公网（安全组一旦放行 8080 就等于裸奔）
+    ports:
+      - "127.0.0.1:8080:8080"
+    # 运行时密钥（LLM API Key 等）来自服务器上的 .env，不进 Git、不进镜像
+    env_file:
+      - .env
+    # environment 优先级高于 env_file：.env 里的地址是宿主机视角（localhost / Windows 路径），
+    # 这里必须改成容器内可解析的服务名，否则 DB、Redis、Ollama 三处同时失效
+    environment:
+      DB_URL: jdbc:postgresql://postgres:5432/ai_kb
+      REDIS_HOST: redis
+      OLLAMA_BASE_URL: http://ollama:11434
+      TESSERACT_DATA_PATH: /opt/tessdata
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      ollama:
+        condition: service_started
+    # 给 Spring 优雅停机留时间：正在进行的 NDJSON 流不会被一刀切断
+    stop_grace_period: 30s
+    restart: unless-stopped
+    logging: *default-logging
+
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: ai-kb-postgres
+    # 刻意不写 ports：容器间通过 ai-knowledge-base_default 网络互访，
+    # 5432 不需要出现在主机上。要本地连库调试就用 ssh -L 5432:localhost:5432 做端口转发
+    environment:
+      POSTGRES_DB: ai_kb
+      POSTGRES_USER: postgres
+      # :? 语法：变量为空时 compose 直接报错退出，避免用空密码静默启动一个库
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD 未在 .env 中设置}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d ai_kb"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      # 首次初始化要建库、装扩展，给足启动窗口
+      start_period: 30s
+    restart: unless-stopped
+    logging: *default-logging
+
+  redis:
+    image: redis:7-alpine
+    container_name: ai-kb-redis
+    # 同样不对主机暴露 6379
+    # appendonly yes：Redis 默认只在退出时落盘，重启会丢会话/缓存；AOF 让它可恢复
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    restart: unless-stopped
+    logging: *default-logging
+
+  ollama:
+    image: ollama/ollama
+    container_name: ai-kb-ollama
+    # 只供 app 内网调用（向量化 embedding），不需要公网入口
+    volumes:
+      - ollama-data:/root/.ollama
+    healthcheck:
+      # ollama list 会真正连本地 API，比 curl 探端口更能反映"服务可用"
+      test: ["CMD", "ollama", "list"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    restart: unless-stopped
+    logging: *default-logging
+
+  # 一次性初始化容器：ollama 镜像本身不会自动下载模型，
+  # 而这个应用强依赖 nomic-embed-text（768 维，和 vector(768) 列宽对应），
+  # 缺模型时上传文档会在 embedding 阶段失败。
+  # 做成独立服务而不是塞进 ollama 的 entrypoint，是为了不破坏官方镜像的启动逻辑。
+  ollama-pull:
+    image: ollama/ollama
+    container_name: ai-kb-ollama-pull
+    depends_on:
+      ollama:
+        # 等 ollama 的 healthcheck 通过再拉，避免 connection refused
+        condition: service_healthy
+    environment:
+      # ollama CLI 用这个变量找服务端，默认指向 127.0.0.1（在本容器里是空的）
+      OLLAMA_HOST: http://ollama:11434
+    entrypoint: ["ollama"]
+    # pull 是幂等的：模型已存在时只做一次本地校验，秒退
+    command: ["pull", "nomic-embed-text"]
+    # 一次性任务，跑完就退出，不能被 restart 策略反复拉起
+    restart: "no"
+    logging: *default-logging
+
+volumes:
+  pgdata:
+  redis-data:
+  ollama-data:

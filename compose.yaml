@@ -40,6 +40,37 @@ services:
       - ollama-data:/root/.ollama
     restart: unless-stopped
 
+  # 应用容器必须和 postgres/redis 处于同一个「用户自定义网络」，
+  # 否则容器内 DNS 解析不到服务名 postgres，启动时抛 UnknownHostException。
+  # 这里不写 networks:，让它默认加入 compose 自动创建的 ai-knowledge-base_default。
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: ai-knowledge-base:latest
+    container_name: ai-kb-app
+    ports:
+      - "8080:8080"
+    # 密钥（LLM API Key 等）从 .env 读，但 .env 里的基础设施地址是「宿主机视角」的，
+    # 下面 environment 会覆盖它们（environment 优先级高于 env_file）。
+    env_file:
+      - .env
+    environment:
+      # 服务名即主机名：容器内 localhost 指向容器自己，不是宿主机
+      DB_URL: jdbc:postgresql://postgres:5432/ai_kb
+      REDIS_HOST: redis
+      OLLAMA_BASE_URL: http://ollama:11434
+      # 覆盖 .env 里的 Windows 路径，指向镜像内软链的 tessdata
+      TESSERACT_DATA_PATH: /opt/tessdata
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      ollama:
+        condition: service_started
+    restart: unless-stopped
+
 volumes:
   postgres-data:
   redis-data:
