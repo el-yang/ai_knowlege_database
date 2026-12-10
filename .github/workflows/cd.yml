@@ -1,0 +1,189 @@
+name: CD
+
+# ===========================================================================
+# 职责边界：CD 只回答一个问题 —— "已经合格的代码怎么上线"。
+# 触发点不是 push，而是"CI 在 main 上跑完了且成功"。
+# 这样测试结果不是摆设：测试红了，这一段根本不会开始。
+# ===========================================================================
+on:
+  # workflow_run = 某个工作流运行结束时触发。配合下面 conclusion == 'success'，
+  # 语义变成"main 分支的 CI 通过后才继续"。
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    # 只看 main 上的 CI。别的分支跑完 CI 不会触发部署
+    branches: [main]
+
+  # 手动入口，两个真实用途：
+  #   1. 服务器状态漂了（容器被误删、healthcheck 挂了）要重放一次部署；
+  #   2. 回滚：填一个旧的 commit SHA，重新把那个镜像推成 latest 再上线。
+  # 有了它就不用"空提交触发流水线"这种脏操作。
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: 要部署的 commit SHA（留空 = 当前所选分支的最新提交）
+        required: false
+
+# 最小权限：CD 不读写仓库内容以外的任何东西，也不需要写 commit status
+permissions:
+  contents: read
+
+# 全局只允许一个部署在跑：两次推送的 ssh 脚本不会交错执行。
+# 不取消进行中的部署 —— 上到一半被砍会留下半新半旧的容器
+concurrency:
+  group: production
+  cancel-in-progress: false
+
+jobs:
+  # ===========================================================================
+  # 构建并推送镜像到 ACR
+  # ===========================================================================
+  publish:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push')
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      # 三个值都来自仓库 Secrets，避免把地域/命名空间硬编码进工作流
+      REGISTRY: ${{ secrets.ACR_REGISTRY }}   # 例：registry.cn-hangzhou.aliyuncs.com
+      NAMESPACE: ${{ secrets.ACR_NAMESPACE }} # ACR 控制台里创建的命名空间
+      IMAGE: ai-knowledge-base
+      # 本次要发布的提交。
+      # 不能直接用 github.sha：在 workflow_run 上下文里它是「默认分支最新提交」，
+      # 可能比刚才 CIS 跑过的那次更新，两者混用会部署一份没测过的代码。
+      TARGET_SHA: ${{ inputs.sha || github.event.workflow_run.head_sha || github.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TARGET_SHA }}
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Login to ACR
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ secrets.ACR_USERNAME }}
+          password: ${{ secrets.ACR_PASSWORD }}
+
+      # tag 用「完整 git sha + latest」双标签：
+      #   - sha 标签不可变，可精确回滚到任意一次提交（手动触发的回滚就靠它）
+      #   - latest 只作"当前线上版本"的别名，服务器默认拉它
+      - name: Build and push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          push: true
+          tags: |
+            ${{ env.REGISTRY }}/${{ env.NAMESPACE }}/${{ env.IMAGE }}:${{ env.TARGET_SHA }}
+            ${{ env.REGISTRY }}/${{ env.NAMESPACE }}/${{ env.IMAGE }}:latest
+          # 层缓存放 GitHub Actions 缓存，跨 run 复用。
+          # 不用 type=registry 是因为 ACR 个人版对 registry 缓存后端支持不稳
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          # 关掉 buildx 默认附加的 provenance：它会生成 manifest list（多架构索引），
+          # ACR 个人版对这类索引兼容性差，常见后果是服务器上 docker pull 报 no matching manifest
+          provenance: false
+
+  # ===========================================================================
+  # 部署：SSH 到服务器，拉新镜像并滚动重启 app
+  # ===========================================================================
+  deploy:
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # 绑定 GitHub Environment：可以在仓库设置里加"必须人工批准"、限定分支、存环境级密钥
+    environment: production
+    env:
+      TARGET_SHA: ${{ inputs.sha || github.event.workflow_run.head_sha || github.sha }}
+    steps:
+      # 把 compose.prod.yaml 同步到服务器，保证"线上编排文件 = 本次部署提交里的版本"。
+      # 只传这一个文件，服务器上的 .env（真实密钥）不会被覆盖。
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TARGET_SHA }}
+
+      - name: Sync compose file
+        uses: appleboy/scp-action@v1.0.0
+        with:
+          host: ${{ secrets.DEPLOY_HOST }}
+          username: ${{ secrets.DEPLOY_USER }}
+          key: ${{ secrets.DEPLOY_SSH_KEY }}
+          port: ${{ secrets.DEPLOY_PORT }}
+          source: compose.prod.yaml
+          target: /opt/ai-knowledge-base
+          # 覆盖同名文件。默认 false 时对已存在文件的行为不确定，容易出现"改了编排却没生效"
+          overwrite: true
+
+      - name: Deploy over SSH
+        uses: appleboy/ssh-action@v1
+        # 这些变量会被注入远端 shell，避免把密码直接写进 script 字符串
+        env:
+          ACR_REGISTRY: ${{ secrets.ACR_REGISTRY }}
+          ACR_USERNAME: ${{ secrets.ACR_USERNAME }}
+          ACR_PASSWORD: ${{ secrets.ACR_PASSWORD }}
+          IMAGE_TAG: ${{ env.TARGET_SHA }}
+        with:
+          host: ${{ secrets.DEPLOY_HOST }}
+          username: ${{ secrets.DEPLOY_USER }}
+          key: ${{ secrets.DEPLOY_SSH_KEY }}
+          port: ${{ secrets.DEPLOY_PORT }}
+          # 把上面的 env 显式转发进远端脚本（appleboy 要求列出变量名）
+          envs: ACR_REGISTRY,ACR_USERNAME,ACR_PASSWORD,IMAGE_TAG
+          script: |
+            # -e 保证任一命令失败立刻中断（否则会"拉取失败仍继续 up"造成假成功）；
+            # 不用 pipefail 是因为远端默认 shell 可能是 dash，dash 不支持这个选项，
+            # 写了会让整段脚本在第一行就报 Illegal option 而直接失败
+            set -eu
+            cd /opt/ai-knowledge-base
+
+            # 登录 ACR：密码走 stdin，不出现在进程列表里（ps 看不到）
+            echo "$ACR_PASSWORD" | docker login "$ACR_REGISTRY" -u "$ACR_USERNAME" --password-stdin
+
+            # 指定本次要部署的镜像版本；compose 会用这个值拼 image:
+            export IMAGE_TAG
+
+            # 只拉 app 镜像。postgres/redis/ollama 用固定 tag，没必要每次重拉
+            docker compose -f compose.prod.yaml pull app
+
+            # 不用 --no-deps：首次部署要靠它把 pg/redis 一起拉起来；
+            # 而 compose 只会重建"配置或镜像有变化"的服务，未变的 pg 不会被重启
+            docker compose -f compose.prod.yaml up -d
+
+            # 轮询健康状态，最多 90 秒。docker ps 显示 Up 只代表进程活着，
+            # 不代表 Spring 上下文起来、DB 连上了，所以必须等 healthcheck 变 healthy
+            for i in $(seq 1 30); do
+              status=$(docker inspect -f '{{.State.Health.Status}}' ai-kb-app 2>/dev/null || echo missing)
+              if [ "$status" = "healthy" ]; then
+                echo "app is healthy"
+                break
+              fi
+              if [ "$i" = "30" ]; then
+                echo "app failed to become healthy, last status: $status"
+                docker compose -f compose.prod.yaml logs --tail=80 app
+                exit 1
+              fi
+              sleep 3
+            done
+
+            # 清理旧镜像。必须带 -a：不加时 prune 只删「悬空镜像」（无 tag 的中间层），
+            # 而历史版本的 sha 标签带 tag，永远不会被回收，小磁盘几周就满。
+            # -a 只删「没有任何容器使用」且超过 7 天的镜像，正在跑的版本不受影响
+            docker image prune -a -f --filter "until=168h"
+
+      # 把这次部署的关键信息写进 Actions 页面摘要，回滚时不用去翻日志找 sha
+      - name: Deployment summary
+        run: |
+          {
+            echo "### 部署完成"
+            echo ""
+            echo "| 项 | 值 |"
+            echo "| --- | --- |"
+            echo "| 提交 | \`${TARGET_SHA}\` |"
+            echo "| 镜像 | \`${{ secrets.ACR_REGISTRY }}/${{ secrets.ACR_NAMESPACE }}/ai-knowledge-base:${TARGET_SHA}\` |"
+            echo "| 触发方式 | ${{ github.event_name }} |"
+            echo "| 执行者 | ${{ github.actor }} |"
+          } >> "$GITHUB_STEP_SUMMARY"
