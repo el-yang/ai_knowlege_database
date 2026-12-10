@@ -16,7 +16,9 @@ x-logging: &default-logging
 services:
   app:
     # 镜像由 CI 推送到 ACR，tag 是 git sha；本地调试时可 IMAGE_TAG=latest
-    image: ${ACR_REGISTRY}/${ACR_NAMESPACE}/ai-knowledge-base:${IMAGE_TAG:-latest}
+    # 用 :? 而不是裸 ${}：变量缺失时 compose 直接报"未设置"并退出，
+    # 而不是把空串拼进地址生成 registry//image 这种非法引用（invalid reference format）
+    image: ${ACR_REGISTRY:?ACR_REGISTRY 未设置}/${ACR_NAMESPACE:?ACR_NAMESPACE 未设置}/ai-knowledge-base:${IMAGE_TAG:-latest}
     container_name: ai-kb-app
     # 关键：只绑回环地址。写 "8080:8080" 会绑到 0.0.0.0，
     # 绕过 Nginx 直接暴露给公网（安全组一旦放行 8080 就等于裸奔）

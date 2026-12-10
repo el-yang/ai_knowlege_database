@@ -123,6 +123,7 @@ jobs:
         # 这些变量会被注入远端 shell，避免把密码直接写进 script 字符串
         env:
           ACR_REGISTRY: ${{ secrets.ACR_REGISTRY }}
+          ACR_NAMESPACE: ${{ secrets.ACR_NAMESPACE }}
           ACR_USERNAME: ${{ secrets.ACR_USERNAME }}
           ACR_PASSWORD: ${{ secrets.ACR_PASSWORD }}
           IMAGE_TAG: ${{ env.TARGET_SHA }}
@@ -131,13 +132,26 @@ jobs:
           username: ${{ secrets.DEPLOY_USER }}
           key: ${{ secrets.DEPLOY_SSH_KEY }}
           port: ${{ secrets.DEPLOY_PORT }}
-          # 把上面的 env 显式转发进远端脚本（appleboy 要求列出变量名）
-          envs: ACR_REGISTRY,ACR_USERNAME,ACR_PASSWORD,IMAGE_TAG
+          # 把上面的 env 显式转发进远端脚本（appleboy 要求列出变量名）。
+          # 注意：env 里声明了但这里没列出的变量，远端 shell 里就是空的 ——
+          # compose.prod.yaml 用 ${ACR_REGISTRY}/${ACR_NAMESPACE} 拼镜像地址，
+          # 漏掉 ACR_NAMESPACE 会拼出 registry//image，报 invalid reference format
+          envs: ACR_REGISTRY,ACR_NAMESPACE,ACR_USERNAME,ACR_PASSWORD,IMAGE_TAG
           script: |
             # -e 保证任一命令失败立刻中断（否则会"拉取失败仍继续 up"造成假成功）；
             # 不用 pipefail 是因为远端默认 shell 可能是 dash，dash 不支持这个选项，
             # 写了会让整段脚本在第一行就报 Illegal option 而直接失败
             set -eu
+
+            # 前置检查：变量缺失时直接报出变量名。
+            # 没有这段的话，空值会被 compose 拼进镜像地址，得到 registry//image 这种
+            # "invalid reference format"，报错完全不指向真正原因，排查成本极高。
+            : "${ACR_REGISTRY:?未注入 ACR_REGISTRY}"
+            : "${ACR_NAMESPACE:?未注入 ACR_NAMESPACE（检查 cd.yml 的 envs 列表）}"
+            : "${ACR_USERNAME:?未注入 ACR_USERNAME}"
+            : "${ACR_PASSWORD:?未注入 ACR_PASSWORD}"
+            : "${IMAGE_TAG:?未注入 IMAGE_TAG}"
+
             cd /opt/ai-knowledge-base
 
             # 登录 ACR：密码走 stdin，不出现在进程列表里（ps 看不到）
