@@ -7,6 +7,8 @@ interface SidebarProps {
   sessionsLoading: boolean
   sessionsError: string
   activeSessionId: string
+  open: boolean
+  onClose: () => void
   onNewChat: () => void
   onOpenSession: (sessionId: string) => void
   onDeleteSession: (sessionId: string) => void
@@ -19,6 +21,8 @@ export function Sidebar({
   sessionsLoading,
   sessionsError,
   activeSessionId,
+  open,
+  onClose,
   onNewChat,
   onOpenSession,
   onDeleteSession,
@@ -76,28 +80,47 @@ export function Sidebar({
   }
 
   return (
-    <aside className="sidebar">
-      <h1>知识库问答系统</h1>
-      <div className="subtitle">企业知识库 RAG 智能问答助手</div>
+    <>
+      <div
+        className={`sidebar-overlay${open ? ' visible' : ''}`}
+        onClick={onClose}
+        aria-hidden="true"
+      />
+      <aside id="app-sidebar" className={`sidebar${open ? ' open' : ''}`}>
+        <div className="sidebar-header">
+          <div>
+            <h1>知识库问答系统</h1>
+            <div className="subtitle">企业知识库 RAG 智能问答助手</div>
+          </div>
+          <button
+            type="button"
+            className="sidebar-close"
+            aria-label="关闭会话侧边栏"
+            onClick={onClose}
+          >
+            ×
+          </button>
+        </div>
 
-      <div className="user-box">
-        当前用户：
-        <div className="user-name">{displayName}</div>
-        <button type="button" className="logout-btn" onClick={onLogout}>
-          退出登录
+        <div className="user-box">
+          当前用户：
+          <div className="user-name">{displayName}</div>
+          <button type="button" className="logout-btn" onClick={onLogout}>
+            退出登录
+          </button>
+        </div>
+
+        <button type="button" className="new-chat-btn" onClick={onNewChat}>
+          ＋ 新建会话
         </button>
-      </div>
 
-      <button type="button" className="new-chat-btn" onClick={onNewChat}>
-        ＋ 新建会话
-      </button>
+        <div className="history-title">历史会话</div>
+        <div className="history-list">{renderHistory()}</div>
 
-      <div className="history-title">历史会话</div>
-      <div className="history-list">{renderHistory()}</div>
-
-      <div className="sidebar-footer">
-        支持文档检索增强、联网搜索、历史会话恢复、引用来源展示。
-      </div>
-    </aside>
+        <div className="sidebar-footer">
+          支持文档检索增强、联网搜索、历史会话恢复、引用来源展示。
+        </div>
+      </aside>
+    </>
   )
 }
