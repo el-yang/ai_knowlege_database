@@ -190,7 +190,11 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
 # 建目录失败会让 logback 报 ERROR，Spring Boot 3 把 logback 的 ERROR 状态视为配置错误，
 # 直接终止启动 —— 表现为容器 exit 1、堆栈停在这条 AppenderModelHandler.postHandle 上，
 # 与数据库/端口无关，很容易误判成依赖没起来。删掉本行：容器启动即崩溃。
-RUN mkdir -p /app/logs && chown -R app:app /app
+#
+# 只 chown 新建的目录，不要 chown -R /app：overlayfs 里改属主会把文件复制进新层，
+# 而 /app/app.jar 有上百 MB（含 POI / Tess4J 与前端产物），镜像会凭空大一倍，
+# 直接把"首次拉镜像超时"这个已知问题放大。
+RUN mkdir -p /app/logs && chown app:app /app/logs
 
 # 切到非 root 用户运行。必须在 COPY 和 apt 之后，否则装不了包。
 USER app
