@@ -4,7 +4,11 @@ target/
 .env.*
 !.env.example
 .cache/
+# 运行期日志目录：app.log / debug.log 及滚动归档。
+# 注意 *.log 匹配不到 app.2026-12-12.0.log.gz，必须单独忽略 gz 归档。
+logs/
 *.log
+*.log.gz
 src/main/java/apikey.txt
 .mvn/wrapper/maven-wrapper.jar
 !**/src/main/**/target/
