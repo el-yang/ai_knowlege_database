@@ -443,6 +443,7 @@ docker compose up -d --build
 - postgres / redis / ollama 一律不向宿主机暴露端口
 - `app` 只绑 `127.0.0.1:8080`，外部流量必须经 Nginx
 - 容器日志按 `10m × 3` 轮转，避免小磁盘被 json-file 写满
+- 应用自身的 `app.log` / `debug.log` 挂在具名卷 `app-logs` 上，重建容器不丢历史，便于对比部署前后的上传耗时
 - `stop_grace_period: 30s`，给进行中的 NDJSON 流留出优雅停机时间
 
 服务器上只需准备 `/opt/ai-knowledge-base/.env`（真实密钥，不进 Git），编排文件由流水线同步。

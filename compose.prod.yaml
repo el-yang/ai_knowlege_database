@@ -43,6 +43,11 @@ services:
         condition: service_started
     # 给 Spring 优雅停机留时间：正在进行的 NDJSON 流不会被一刀切断
     stop_grace_period: 30s
+    # app.log / debug.log 落在具名卷上：否则每次重建容器都会把日志一起丢掉，
+    # 而"对比部署前后的上传耗时"恰恰需要跨重启保留现场。
+    # 卷首次创建时由 Docker 从镜像复制 /app/logs 的属主（app 用户），因此可写。
+    volumes:
+      - app-logs:/app/logs
     restart: unless-stopped
     logging: *default-logging
 
@@ -125,3 +130,4 @@ volumes:
   pgdata:
   redis-data:
   ollama-data:
+  app-logs:

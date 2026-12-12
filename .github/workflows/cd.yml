@@ -187,7 +187,11 @@ jobs:
               fi
               if [ "$i" = "30" ]; then
                 echo "app failed to become healthy, last status: $status"
-                docker compose -f compose.prod.yaml logs --tail=80 app
+                # 80 行不够：Spring 启动失败的堆栈约 40 行，前面还有 logback 的
+                # ERROR 明细与 wrapper 异常的头两行，正好会被截掉 —— 排查时只看到
+                # 一堆 Joran 帧，看不出真正原因（例如日志目录不可写）。
+                # 200 行足以覆盖"首次崩溃 + 重启一次"的完整现场。
+                docker compose -f compose.prod.yaml logs --tail=200 app
                 exit 1
               fi
               sleep 3

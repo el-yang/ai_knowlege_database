@@ -184,6 +184,14 @@ EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
     CMD curl -fsS -o /dev/null http://127.0.0.1:8080/ || exit 1
 
+# 运行期日志目录：必须在镜像里预创建并归属 app 用户。
+# 为什么不能靠应用自己建：logback 的 RollingFileAppender 启动时会 mkdir -p /app/logs，
+# 而 /app 由 WORKDIR 以 root 身份创建（属主 root、模式 755），USER app 写不进去；
+# 建目录失败会让 logback 报 ERROR，Spring Boot 3 把 logback 的 ERROR 状态视为配置错误，
+# 直接终止启动 —— 表现为容器 exit 1、堆栈停在这条 AppenderModelHandler.postHandle 上，
+# 与数据库/端口无关，很容易误判成依赖没起来。删掉本行：容器启动即崩溃。
+RUN mkdir -p /app/logs && chown -R app:app /app
+
 # 切到非 root 用户运行。必须在 COPY 和 apt 之后，否则装不了包。
 USER app
 
