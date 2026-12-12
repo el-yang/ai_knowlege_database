@@ -55,9 +55,25 @@ jobs:
       # 可能比刚才 CIS 跑过的那次更新，两者混用会部署一份没测过的代码。
       TARGET_SHA: ${{ inputs.sha || github.event.workflow_run.head_sha || github.sha }}
     steps:
+      # ref 不能直接填 SHA。checkout 判断 ref 是否为分支时只看它像不像分支名：
+      # 不以 refs/ 开头、又不是 40 位十六进制的字符串会被当作分支，于是执行
+      # `git fetch origin +refs/heads/<sha>*` 直接失败 —— 手动回滚填的正是短 SHA
+      # （如 e0a9dc0），所以"回滚入口"本身先坏掉了，且报错只说 git exit code 1。
+      # 改为拉完整历史后显式 checkout，长短 SHA 都成立。
       - uses: actions/checkout@v4
         with:
-          ref: ${{ env.TARGET_SHA }}
+          fetch-depth: 0
+
+      - name: Checkout target commit
+        run: |
+          # 回滚目标始终是 main 上的历史提交，完整历史已随上一步拉全；
+          # 不在历史里的（例如只存在于某个分支的提交）应明确报错，而不是让它
+          # 在后面的 docker build 里以"找不到文件"的形式暴露。
+          if ! git checkout --force "$TARGET_SHA" 2>/dev/null; then
+            echo "::error::无法检出 $TARGET_SHA，确认它是 main 的历史提交（完整或短 SHA 均可）"
+            exit 1
+          fi
+          echo "checked out $(git rev-parse HEAD)"
 
       - uses: docker/setup-buildx-action@v3
 
@@ -106,9 +122,13 @@ jobs:
     steps:
       # 把 compose.prod.yaml 同步到服务器，保证"线上编排文件 = 本次部署提交里的版本"。
       # 只传这一个文件，服务器上的 .env（真实密钥）不会被覆盖。
+      # checkout 方式与 publish 一致：ref 填 SHA 会被当成分支名而失败。
       - uses: actions/checkout@v4
         with:
-          ref: ${{ env.TARGET_SHA }}
+          fetch-depth: 0
+
+      - name: Checkout target commit
+        run: git checkout --force "$TARGET_SHA"
 
       # 注意 target 是暂存目录，不是工作目录。
       # 原因：自动回滚要同时还原「镜像版本 + 编排文件」两样东西，而一旦直接覆盖
