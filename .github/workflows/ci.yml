@@ -57,7 +57,34 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: 17, cache: maven }
+
+      # Maven 分发包缓存。mvnw 是 distributionType=only-script，每次执行都要确认
+      # ~/.m2/wrapper/dists 下有没有 apache-maven-3.9.16，没有就现下 9MB 的 zip。
+      # setup-java 的 cache: maven 只缓存 ~/.m2/repository，不覆盖这个目录。
+      # 2026-12-12 当天该下载连续两次在 runner 上失败（wget 秒退非零，而 mvnw 用
+      # --quiet 调用 wget，真实状态码被吞掉，日志只剩一句 Failed to fetch）。
+      # 缓存后稳态命中，等于把 CI 可用性从 Maven Central 的可达性上解耦。
+      - uses: actions/cache@v4
+        with:
+          path: ~/.m2/wrapper
+          key: mvnw-${{ runner.os }}-${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') }}
+
       - run: chmod +x ./mvnw
+
+      # 首次下载仍可能撞上瞬时失败：清掉半成品目录后重试。
+      # 留着半成品会让下一次启动读到残缺的 dist，报的是解压错误而非下载错误。
+      - name: Bootstrap Maven wrapper
+        run: |
+          set -u
+          for attempt in 1 2 3; do
+            if ./mvnw -B -v; then exit 0; fi
+            echo "::warning::mvnw bootstrap failed (attempt $attempt/3)"
+            rm -rf "$HOME/.m2/wrapper/dists"
+            sleep $((attempt * 10))
+          done
+          echo "Maven distribution unavailable after 3 attempts"
+          exit 1
+
       - run: ./mvnw -B test
 
   frontend:
