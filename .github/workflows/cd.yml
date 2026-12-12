@@ -55,9 +55,25 @@ jobs:
       # 可能比刚才 CIS 跑过的那次更新，两者混用会部署一份没测过的代码。
       TARGET_SHA: ${{ inputs.sha || github.event.workflow_run.head_sha || github.sha }}
     steps:
+      # ref 不能直接填 SHA。checkout 判断 ref 是否为分支时只看它像不像分支名：
+      # 不以 refs/ 开头、又不是 40 位十六进制的字符串会被当作分支，于是执行
+      # `git fetch origin +refs/heads/<sha>*` 直接失败 —— 手动回滚填的正是短 SHA
+      # （如 e0a9dc0），所以"回滚入口"本身先坏掉了，且报错只说 git exit code 1。
+      # 改为拉完整历史后显式 checkout，长短 SHA 都成立。
       - uses: actions/checkout@v4
         with:
-          ref: ${{ env.TARGET_SHA }}
+          fetch-depth: 0
+
+      - name: Checkout target commit
+        run: |
+          # 回滚目标始终是 main 上的历史提交，完整历史已随上一步拉全；
+          # 不在历史里的（例如只存在于某个分支的提交）应明确报错，而不是让它
+          # 在后面的 docker build 里以"找不到文件"的形式暴露。
+          if ! git checkout --force "$TARGET_SHA" 2>/dev/null; then
+            echo "::error::无法检出 $TARGET_SHA，确认它是 main 的历史提交（完整或短 SHA 均可）"
+            exit 1
+          fi
+          echo "checked out $(git rev-parse HEAD)"
 
       - uses: docker/setup-buildx-action@v3
 
@@ -106,10 +122,19 @@ jobs:
     steps:
       # 把 compose.prod.yaml 同步到服务器，保证"线上编排文件 = 本次部署提交里的版本"。
       # 只传这一个文件，服务器上的 .env（真实密钥）不会被覆盖。
+      # checkout 方式与 publish 一致：ref 填 SHA 会被当成分支名而失败。
       - uses: actions/checkout@v4
         with:
-          ref: ${{ env.TARGET_SHA }}
+          fetch-depth: 0
 
+      - name: Checkout target commit
+        run: git checkout --force "$TARGET_SHA"
+
+      # 注意 target 是暂存目录，不是工作目录。
+      # 原因：自动回滚要同时还原「镜像版本 + 编排文件」两样东西，而一旦直接覆盖
+      # compose.prod.yaml，旧编排就永久丢了，回滚只能改 IMAGE_TAG，遇到"新编排
+      # 本身有错"的情况等于无法回滚。先落到 .deploy/，由部署脚本在备份旧文件后
+      # 再原子替换，才拿得到真正可回滚的现场。
       - name: Sync compose file
         uses: appleboy/scp-action@v1.0.0
         with:
@@ -118,7 +143,7 @@ jobs:
           key: ${{ secrets.DEPLOY_SSH_KEY }}
           port: ${{ secrets.DEPLOY_PORT }}
           source: compose.prod.yaml
-          target: /opt/ai-knowledge-base
+          target: /opt/ai-knowledge-base/.deploy
           # 覆盖同名文件。默认 false 时对已存在文件的行为不确定，容易出现"改了编排却没生效"
           overwrite: true
 
@@ -164,6 +189,32 @@ jobs:
 
             cd /opt/ai-knowledge-base
 
+            # ---------- 记录回滚目标（必须在替换容器之前） ----------
+            # 镜像地址形如 registry/ns/ai-knowledge-base:<sha>，取末段即上一个线上版本。
+            # 拿不到（首次部署、容器被删）时留空，回滚环节会明确拒绝而不是瞎猜。
+            PREV_IMAGE="$(docker inspect -f '{{.Config.Image}}' ai-kb-app 2>/dev/null || true)"
+            PREV_TAG="${PREV_IMAGE##*:}"
+            case "$PREV_TAG" in
+              */*|""|"$IMAGE_TAG") PREV_TAG="" ;;
+            esac
+            if [ -n "$PREV_TAG" ]; then
+              echo "rollback target: $PREV_TAG"
+            else
+              echo "no rollback target: first deploy, container missing, or same image"
+            fi
+
+            # ---------- 应用新编排，旧编排留作回滚副本 ----------
+            # 暂存目录缺失说明上传失败，此时保留线上原文件继续跑（等价于改动前的行为），
+            # 不因为一个新引入的步骤把部署整体卡死。
+            if [ -f .deploy/compose.prod.yaml ]; then
+              if [ -f compose.prod.yaml ]; then
+                cp -f compose.prod.yaml compose.prod.yaml.prev
+              fi
+              mv -f .deploy/compose.prod.yaml compose.prod.yaml
+            else
+              echo "WARNING: .deploy/compose.prod.yaml 未找到，沿用线上现有编排"
+            fi
+
             # 登录 ACR：密码走 stdin，不出现在进程列表里（ps 看不到）
             echo "$ACR_PASSWORD" | docker login "$ACR_REGISTRY" -u "$ACR_USERNAME" --password-stdin
 
@@ -187,7 +238,40 @@ jobs:
               fi
               if [ "$i" = "30" ]; then
                 echo "app failed to become healthy, last status: $status"
-                docker compose -f compose.prod.yaml logs --tail=80 app
+                # 80 行不够：Spring 启动失败的堆栈约 40 行，前面还有 logback 的
+                # ERROR 明细与 wrapper 异常的头两行，正好会被截掉 —— 排查时只看到
+                # 一堆 Joran 帧，看不出真正原因（例如日志目录不可写）。
+                # 200 行足以覆盖"首次崩溃 + 重启一次"的完整现场。
+                docker compose -f compose.prod.yaml logs --tail=200 app
+
+                # ---------- 自动回滚 ----------
+                # 为什么必须有：`up -d` 是就地替换，旧容器在健康检查之前就已经被删除，
+                # 所以"检查不通过就 exit 1"只会让流水线变红，线上仍然停在坏版本上 ——
+                # 表现为域名持续 502，必须人工介入。回滚把"失败"的代价从"服务中断"
+                # 降回"部署失败"。
+                if [ -n "$PREV_TAG" ]; then
+                  echo "== rolling back to $PREV_TAG =="
+                  if [ -f compose.prod.yaml.prev ]; then
+                    mv -f compose.prod.yaml.prev compose.prod.yaml
+                  fi
+                  IMAGE_TAG="$PREV_TAG" docker compose -f compose.prod.yaml up -d
+                  rb_ok=""
+                  for j in $(seq 1 20); do
+                    rb_status=$(docker inspect -f '{{.State.Health.Status}}' ai-kb-app 2>/dev/null || echo missing)
+                    if [ "$rb_status" = "healthy" ]; then
+                      rb_ok=1
+                      break
+                    fi
+                    sleep 3
+                  done
+                  if [ -n "$rb_ok" ]; then
+                    echo "::error::部署失败，已自动回滚到 $PREV_TAG，线上仍为上一版本"
+                  else
+                    echo "::error::部署失败，回滚到 $PREV_TAG 后仍不健康（last=$rb_status），需人工介入"
+                  fi
+                else
+                  echo "::error::部署失败且无可用回滚目标，需人工介入"
+                fi
                 exit 1
               fi
               sleep 3

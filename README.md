@@ -443,6 +443,7 @@ docker compose up -d --build
 - postgres / redis / ollama 一律不向宿主机暴露端口
 - `app` 只绑 `127.0.0.1:8080`，外部流量必须经 Nginx
 - 容器日志按 `10m × 3` 轮转，避免小磁盘被 json-file 写满
+- 应用自身的 `app.log` / `debug.log` 挂在具名卷 `app-logs` 上，重建容器不丢历史，便于对比部署前后的上传耗时
 - `stop_grace_period: 30s`，给进行中的 NDJSON 流留出优雅停机时间
 
 服务器上只需准备 `/opt/ai-knowledge-base/.env`（真实密钥，不进 Git），编排文件由流水线同步。
@@ -464,7 +465,7 @@ docker compose up -d --build
 | 工作流 | 触发 | 内容 |
 | --- | --- | --- |
 | `ci.yml` | push 到 `main`、PR 到 `main` | `backend`（postgres service + `./mvnw -B test`）、`frontend`（`npm ci` + `npm run build`）、`docker-verify`（仅 PR，构建镜像不推送，验证多阶段 COPY/依赖） |
-| `cd.yml` | `ci.yml` 在 `main` 上成功后自动触发；也支持手动 `workflow_dispatch`（可填 commit SHA 回滚） | `publish`（构建并推送 ACR，双标签 `sha` + `latest`）→ `deploy`（scp 同步 `compose.prod.yaml`、SSH 登录 ACR、`pull app`、`up -d`、轮询健康状态最多 90s、清理 7 天前的旧镜像） |
+| `cd.yml` | `ci.yml` 在 `main` 上成功后自动触发；也支持手动 `workflow_dispatch`（可填 commit SHA 回滚） | `publish`（构建并推送 ACR，双标签 `sha` + `latest`）→ `deploy`（scp 暂存 `compose.prod.yaml`、SSH 登录 ACR、`pull app`、`up -d`、轮询健康状态最多 90s、**失败自动回滚**、清理 7 天前的旧镜像） |
 
 部署所需仓库 Secrets：
 
@@ -476,7 +477,11 @@ docker compose up -d --build
 | `DEPLOY_HOST` / `DEPLOY_PORT` / `DEPLOY_USER` | 部署目标服务器 |
 | `DEPLOY_SSH_KEY` | 部署用私钥 |
 
-`deploy` job 绑定 `production` Environment，可在仓库设置里加人工审批或限定分支。手动回滚：Actions 里跑一次 `CD`，`sha` 填目标提交。
+`deploy` job 绑定 `production` Environment，可在仓库设置里加人工审批或限定分支。
+
+**部署失败会自动回滚**：`up -d` 是就地替换，旧容器在健康检查之前就被删除，所以只报错不处理的话，流水线变红而线上停在坏版本上（表现为域名 502）。因此部署脚本在替换容器前记下上一个镜像 tag 与编排副本，健康检查 90s 不通过时重新 `up -d` 回旧版本并再次校验，然后才以非零退出码结束 —— **失败代价是"部署失败"，不再是"服务中断"**。
+
+手动回滚：Actions 里跑一次 `CD`，`sha` 填目标提交。
 
 代码质量检查由 JetBrains Qodana 承载，配置见 `qodana.yaml`（`qodana.starter` 档）。
 
