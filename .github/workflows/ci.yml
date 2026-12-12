@@ -103,3 +103,11 @@ jobs:
           cache-to: type=gha,mode=max
           # 关掉 provenance：它会产出 manifest list，ACR 个人版兼容性差
           provenance: false
+
+      # 运行期断言：以镜像内的非 root 用户身份检查日志目录可写。
+      # 为什么需要这条：logback 的 RollingFileAppender 启动时会在 /app/logs 建文件，
+      # 目录不可写会让 logback 报 ERROR，Spring Boot 3 视为配置错误并直接终止启动 ——
+      # 表现为线上容器 exit 1，日志堆栈却停在 Joran 的 AppenderModelHandler 上，
+      # 与数据库、端口毫无关系。构建期 build 成功完全不代表能启动，这里补一个几秒的断言。
+      - name: Assert log directory is writable by non-root user
+        run: docker run --rm --entrypoint sh ai-kb:ci -c 'test -w /app/logs'
