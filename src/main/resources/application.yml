@@ -24,8 +24,11 @@ spring:
   jpa:
     hibernate:
       ddl-auto: update
-    show-sql: true
     open-in-view: false
+    # show-sql 已移除：它等价于把 org.hibernate.SQL 开到 DEBUG，
+    # 而 root=INFO 后该日志不会再输出；且 SQL 绑定参数日志会打印 chunk 原文。
+    # 仍需看 SQL 结构时，在 logback-spring.xml 里临时放开 org.hibernate.SQL，
+    # 此时下面这行 format_sql 才生效。
     properties:
       hibernate:
         format_sql: true

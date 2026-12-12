@@ -13,6 +13,12 @@ frontend/.vite/
 # 避免出现「代码改了但页面还是旧的」这种假象
 src/main/resources/static/
 
+# ---------- 运行期日志 ----------
+# 本地跑过一次应用，logs/ 里就有 app.log / debug.log 和 .gz 归档（可能几百 MB），
+# 进镜像既撑大 build context，也会让 COPY 层缓存失效。
+# 容器内的日志写到挂载卷，不依赖镜像内的空目录。
+logs/
+
 # ---------- 凭据：绝对不能进镜像 ----------
 # .env 里有真实的 TELAI_API_KEY / OPENROUTER_API_KEY / TAVILY_API_KEY 和数据库密码。
 # 镜像层是可被任何人 docker history / docker save 解开的，密钥写进去等于公开。

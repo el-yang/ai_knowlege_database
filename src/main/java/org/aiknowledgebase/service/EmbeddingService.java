@@ -2,6 +2,8 @@ package org.aiknowledgebase.service;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.http.MediaType;
@@ -16,6 +18,8 @@ import java.util.Map;
 
 @Service
 public class EmbeddingService {
+
+    private static final Logger log = LoggerFactory.getLogger(EmbeddingService.class);
 
     /**
      * nomic-embed-text 返回 768 维向量。
@@ -40,25 +44,46 @@ public class EmbeddingService {
     /**
      * 使用 Ollama 本地 Embedding 模型生成真实语义向量。
      * Redis 会缓存相同文本的向量结果。
+     * <p>
+     * 本方法只是 {@link #embedWithMeta(String)} 的薄封装，保留原签名以不影响既有调用点。
      */
     public double[] embed(String text) {
+        return embedWithMeta(text).vector();
+    }
+
+    /**
+     * 与 {@link #embed(String)} 行为完全一致，额外返回本次是否命中 Redis 缓存。
+     * <p>
+     * 命中与否是内部实现细节，{@code double[]} 返回值无法区分命中与回源，
+     * 因此需要命中信号的调用方（上传链的向量构建统计）改用本方法，其余调用点无需改动。
+     */
+    public EmbeddingResult embedWithMeta(String text) {
         if (text == null || text.isBlank()) {
-            return new double[VECTOR_DIM];
+            // 空文本不查缓存，直接返回零向量。这是静默降级，故 cached 记为 false。
+            log.debug("event=embed_skip reason=blank dim={}", VECTOR_DIM);
+            return new EmbeddingResult(new double[VECTOR_DIM], false);
         }
 
         String normalizedText = text.trim();
-        String cacheKey = buildCacheKey(normalizedText);
+        String cacheKey = buildCacheKey(sha256(normalizedText));
 
         double[] cached = getFromCache(cacheKey);
         if (cached != null) {
-            return cached;
+            return new EmbeddingResult(cached, true);
         }
 
         double[] vector = callOllamaEmbedding(normalizedText);
 
         saveToCache(cacheKey, vector);
 
-        return vector;
+        return new EmbeddingResult(vector, false);
+    }
+
+    /**
+     * 一次 embed 调用的完整事实：向量 + 是否命中缓存。
+     * 调用方可据此在同一次执行路径内聚合命中率与回源延迟，无需事后解析日志。
+     */
+    public record EmbeddingResult(double[] vector, boolean cached) {
     }
 
     private double[] callOllamaEmbedding(String text) {
@@ -112,8 +137,8 @@ public class EmbeddingService {
         }
     }
 
-    private String buildCacheKey(String text) {
-        return "embedding:" + model + ":" + sha256(text);
+    private String buildCacheKey(String textHash) {
+        return "embedding:" + model + ":" + textHash;
     }
 
     private double[] getFromCache(String cacheKey) {
@@ -126,6 +151,10 @@ public class EmbeddingService {
 
             return objectMapper.readValue(cachedJson, double[].class);
         } catch (Exception e) {
+            // 原有行为：缓存故障静默降级为「未命中」。
+            // 不记录这一条，日志里只会看到一片 cached=false，无法区分「真的没缓存」和「Redis 挂了」。
+            log.debug("event=embed_cache_get_error key={} errType={} msg={}",
+                    cacheKey, e.getClass().getSimpleName(), e.getMessage());
             return null;
         }
     }
@@ -134,7 +163,9 @@ public class EmbeddingService {
         try {
             String json = objectMapper.writeValueAsString(vector);
             stringRedisTemplate.opsForValue().set(cacheKey, json, EMBEDDING_CACHE_TTL);
-        } catch (Exception ignored) {
+        } catch (Exception e) {
+            log.debug("event=embed_cache_put_error key={} errType={} msg={}",
+                    cacheKey, e.getClass().getSimpleName(), e.getMessage());
         }
     }
 

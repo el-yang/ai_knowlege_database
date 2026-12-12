@@ -1,2 +1,9 @@
 /mvnw text eol=lf
+# Shell 脚本必须保持 LF：工作区若被转成 CRLF，WSL/Linux 下会因
+# "bad interpreter: /usr/bin/env bash^M" 而无法执行
+*.sh text eol=lf
 *.cmd text eol=crlf
+# Windows 脚本按原生换行存放；BOM 由文件本身保留，不受 eol 规则影响
+*.ps1 text eol=crlf
+# 二进制资源不做换行归一化，否则 PDF 会被改坏
+*.pdf binary

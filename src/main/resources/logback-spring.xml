@@ -1,0 +1,97 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<configuration scan="false">
+
+    <!--
+        引入 Spring Boot 自带的 defaults.xml：
+        它只定义日志格式属性（CONSOLE_LOG_PATTERN / FILE_LOG_PATTERN）以及
+        %clr（带颜色，受 spring.output.ansi.enabled 控制）、%wEx（异常栈美化）两个转换词。
+        这些类都在 spring-boot jar 内，不需要新增任何 Maven 依赖。
+    -->
+    <include resource="org/springframework/boot/logging/logback/defaults.xml"/>
+
+    <!-- 日志目录：优先取环境变量 LOG_DIR，缺省为工作目录下的 logs/ -->
+    <property name="LOG_DIR" value="${LOG_DIR:-logs}"/>
+
+    <!-- ============ 控制台：全量输出（级别由 logger/root 决定，appender 不再过滤） ============ -->
+    <appender name="CONSOLE" class="ch.qos.logback.core.ConsoleAppender">
+        <encoder>
+            <pattern>${CONSOLE_LOG_PATTERN}</pattern>
+            <charset>UTF-8</charset>
+        </encoder>
+    </appender>
+
+    <!-- ============ 业务日志：INFO 及以上 ============ -->
+    <appender name="APP_FILE" class="ch.qos.logback.core.rolling.RollingFileAppender">
+        <file>${LOG_DIR}/app.log</file>
+
+        <rollingPolicy class="ch.qos.logback.core.rolling.SizeAndTimeBasedRollingPolicy">
+            <!-- SizeAndTimeBased 要求 fileNamePattern 同时含 %d 与 %i -->
+            <fileNamePattern>${LOG_DIR}/app.%d{yyyy-MM-dd}.%i.log.gz</fileNamePattern>
+            <maxFileSize>10MB</maxFileSize>
+            <maxHistory>7</maxHistory>
+            <totalSizeCap>200MB</totalSizeCap>
+            <!-- 启动时也执行一次归档清理，避免只在滚动瞬间才回收空间 -->
+            <cleanHistoryOnStart>true</cleanHistoryOnStart>
+        </rollingPolicy>
+
+        <!-- 关键：把 org.aiknowledgebase 的 DEBUG 事件挡在 app.log 之外 -->
+        <filter class="ch.qos.logback.classic.filter.ThresholdFilter">
+            <level>INFO</level>
+        </filter>
+
+        <encoder>
+            <pattern>${FILE_LOG_PATTERN}</pattern>
+            <charset>UTF-8</charset>
+        </encoder>
+    </appender>
+
+    <!-- ============ 调试日志：DEBUG 及以上 ============ -->
+    <appender name="DEBUG_FILE" class="ch.qos.logback.core.rolling.RollingFileAppender">
+        <file>${LOG_DIR}/debug.log</file>
+
+        <rollingPolicy class="ch.qos.logback.core.rolling.SizeAndTimeBasedRollingPolicy">
+            <fileNamePattern>${LOG_DIR}/debug.%d{yyyy-MM-dd}.%i.log.gz</fileNamePattern>
+            <maxFileSize>10MB</maxFileSize>
+            <maxHistory>7</maxHistory>
+            <totalSizeCap>200MB</totalSizeCap>
+            <cleanHistoryOnStart>true</cleanHistoryOnStart>
+        </rollingPolicy>
+
+        <!-- DEBUG 及以上全部接收，因此 debug.log 是 app.log 的超集 -->
+        <filter class="ch.qos.logback.classic.filter.ThresholdFilter">
+            <level>DEBUG</level>
+        </filter>
+
+        <encoder>
+            <pattern>${FILE_LOG_PATTERN}</pattern>
+            <charset>UTF-8</charset>
+        </encoder>
+    </appender>
+
+    <!--
+        只对本项目包开 DEBUG。
+        additivity="true" 表示事件继续冒泡到 root 的 appenders（CONSOLE / APP_FILE / DEBUG_FILE），
+        由各 appender 自己的 ThresholdFilter 决定落哪个文件。
+    -->
+    <logger name="org.aiknowledgebase" level="DEBUG" additivity="true"/>
+
+    <!--
+        root 保持 INFO：
+        - 框架 DEBUG（Hibernate 绑定参数、Lettuce 命令、Tomcat、PDFBox 等）会带来量级噪声，
+          其中 Hibernate 的绑定参数日志会直接打印 chunk 原文，属于用户数据泄露。
+        - 只有需要排查框架问题且已确认脱敏时，才临时放开单个 logger（例如下面的注释）。
+    -->
+    <root level="INFO">
+        <appender-ref ref="CONSOLE"/>
+        <appender-ref ref="APP_FILE"/>
+        <appender-ref ref="DEBUG_FILE"/>
+    </root>
+
+    <!--
+        application.yml 里已移除 spring.jpa.show-sql（它等价于把 org.hibernate.SQL 开到 DEBUG，
+        在 root=INFO 下本就不会输出）。若确实需要看 SQL 结构（不看参数），可临时放开：
+        <logger name="org.hibernate.SQL" level="DEBUG"/>
+        不要放开 org.hibernate.orm.jdbc.bind —— 它会打印 chunk 原文。
+    -->
+
+</configuration>
