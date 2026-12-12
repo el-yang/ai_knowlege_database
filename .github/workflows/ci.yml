@@ -125,6 +125,10 @@ jobs:
           context: .
           file: ./Dockerfile
           push: false
+          # 必须 load：buildx 默认只把产物留在构建缓存里，不写回本地镜像库，
+          # 下面的 docker run 会报 "Unable to find image 'ai-kb:ci' locally"（exit 125）。
+          # 代价是导出一次镜像层（约十几秒），换来"能真正以镜像内的 USER 启动一次"。
+          load: true
           tags: ai-kb:ci
           cache-from: type=gha
           cache-to: type=gha,mode=max
