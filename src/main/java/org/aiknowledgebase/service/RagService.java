@@ -9,7 +9,7 @@ import org.aiknowledgebase.entity.ChatSession;
 import org.aiknowledgebase.repository.ChatMessageRepository;
 import org.aiknowledgebase.repository.ChatSessionRepository;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.LocalDate;
 import java.util.Collections;
@@ -25,23 +25,25 @@ public class RagService {
     private final ChatSessionRepository chatSessionRepository;
     private final ChatMessageRepository chatMessageRepository;
     private final WebSearchService webSearchService;
+    private final TransactionTemplate transactionTemplate;
 
     public RagService(VectorStoreService vectorStoreService,
                       LlmService llmService,
                       ChatSessionRepository chatSessionRepository,
                       ChatMessageRepository chatMessageRepository,
-                      WebSearchService webSearchService) {
+                      WebSearchService webSearchService,
+                      TransactionTemplate transactionTemplate) {
         this.vectorStoreService = vectorStoreService;
         this.llmService = llmService;
         this.chatSessionRepository = chatSessionRepository;
         this.chatMessageRepository = chatMessageRepository;
         this.webSearchService = webSearchService;
+        this.transactionTemplate = transactionTemplate;
     }
 
     /**
      * 普通非流式问答。
      */
-    @Transactional
     public RagAnswerResponse ask(Long userId,
                                  Long knowledgeBaseId,
                                  String question,
@@ -236,7 +238,6 @@ public class RagService {
      * sendEvent 的 type 包括：
      * sessionId / delta / sources / error / done
      */
-    @Transactional
     public void streamAsk(Long userId,
                           Long knowledgeBaseId,
                           String question,
@@ -633,15 +634,17 @@ public class RagService {
     }
 
     private void saveMessage(String sessionId, String role, String content) {
-        ChatMessage message = new ChatMessage();
-        message.setSessionId(sessionId);
-        message.setRole(role);
-        message.setContent(content);
-        chatMessageRepository.save(message);
+        transactionTemplate.executeWithoutResult(status -> {
+            ChatMessage message = new ChatMessage();
+            message.setSessionId(sessionId);
+            message.setRole(role);
+            message.setContent(content);
+            chatMessageRepository.save(message);
 
-        chatSessionRepository.findBySessionId(sessionId).ifPresent(session -> {
-            session.setUpdateTime(java.time.LocalDateTime.now());
-            chatSessionRepository.save(session);
+            chatSessionRepository.findBySessionId(sessionId).ifPresent(session -> {
+                session.setUpdateTime(java.time.LocalDateTime.now());
+                chatSessionRepository.save(session);
+            });
         });
     }
 

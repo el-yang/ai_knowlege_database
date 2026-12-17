@@ -10,7 +10,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.util.StopWatch;
 import org.springframework.web.multipart.MultipartFile;
 
@@ -42,20 +42,22 @@ public class FileUploadService {
     private final UploadedFileChunkRepository uploadedFileChunkRepository;
     private final EmbeddingService embeddingService;
     private final JdbcTemplate jdbcTemplate;
+    private final TransactionTemplate transactionTemplate;
 
     public FileUploadService(FileTextExtractorService fileTextExtractorService,
                              UploadedFileInfoRepository uploadedFileInfoRepository,
                              UploadedFileChunkRepository uploadedFileChunkRepository,
                              EmbeddingService embeddingService,
-                             JdbcTemplate jdbcTemplate) {
+                             JdbcTemplate jdbcTemplate,
+                             TransactionTemplate transactionTemplate) {
         this.fileTextExtractorService = fileTextExtractorService;
         this.uploadedFileInfoRepository = uploadedFileInfoRepository;
         this.uploadedFileChunkRepository = uploadedFileChunkRepository;
         this.embeddingService = embeddingService;
         this.jdbcTemplate = jdbcTemplate;
+        this.transactionTemplate = transactionTemplate;
     }
 
-    @Transactional
     public UploadedFileResponse upload(Long userId, Long knowledgeBaseId, MultipartFile file) {
         if (file == null || file.isEmpty()) {
             throw new IllegalArgumentException("上传文件不能为空");
@@ -82,7 +84,9 @@ public class FileUploadService {
 
         try {
             stopWatch.start(STAGE_SAVE_INFO);
-            savedFile = uploadedFileInfoRepository.save(fileInfo);
+            // T1：PROCESSING 记录单独提交，后续失败时它是已提交、无行锁的一行
+            savedFile = transactionTemplate.execute(
+                    status -> uploadedFileInfoRepository.save(fileInfo));
             stopWatch.stop();
 
             stopWatch.start(STAGE_EXTRACT);
@@ -100,15 +104,19 @@ public class FileUploadService {
             stopWatch.stop();
 
             stopWatch.start(STAGE_SAVE_CHUNKS);
-            for (int i = 0; i < chunks.size(); i++) {
-                UploadedFileChunk chunk = new UploadedFileChunk();
-                chunk.setUploadedFileId(savedFile.getId());
-                chunk.setKnowledgeBaseId(knowledgeBaseId);
-                chunk.setChunkIndex(i);
-                chunk.setContent(chunks.get(i));
+            final Long uploadedFileId = savedFile.getId();
+            // T2：只包住 chunk 写入；解析、embedding 等外部调用留在事务外
+            transactionTemplate.executeWithoutResult(status -> {
+                for (int i = 0; i < chunks.size(); i++) {
+                    UploadedFileChunk chunk = new UploadedFileChunk();
+                    chunk.setUploadedFileId(uploadedFileId);
+                    chunk.setKnowledgeBaseId(knowledgeBaseId);
+                    chunk.setChunkIndex(i);
+                    chunk.setContent(chunks.get(i));
 
-                uploadedFileChunkRepository.save(chunk);
-            }
+                    uploadedFileChunkRepository.save(chunk);
+                }
+            });
             stopWatch.stop();
 
             stopWatch.start(STAGE_INIT_COLUMN);
@@ -119,8 +127,11 @@ public class FileUploadService {
             embeddingStats = buildEmbeddingsForFile(savedFile.getId());
             stopWatch.stop();
 
-            savedFile.setStatus("SUCCESS");
-            uploadedFileInfoRepository.save(savedFile);
+            final UploadedFileInfo fileToMarkSuccess = savedFile;
+            transactionTemplate.executeWithoutResult(status -> {
+                fileToMarkSuccess.setStatus("SUCCESS");
+                uploadedFileInfoRepository.save(fileToMarkSuccess);
+            });
 
             // 一行 KV 汇总：可直接 grep "event=upload_done"，也可被日志采集按 = 解析。
             // 不含文档内容，只有长度与计数。
@@ -168,9 +179,14 @@ public class FileUploadService {
 
             // 说明：savedFile 为 null 只可能是 saveInfo 段自身失败，此时无实体可回写。
             if (savedFile != null) {
-                savedFile.setStatus("FAILED");
-                savedFile.setErrorMessage(e.getMessage());
-                uploadedFileInfoRepository.save(savedFile);
+                // T4：独立短事务提交 FAILED，不会随外层异常一起回滚
+                final UploadedFileInfo failedFile = savedFile;
+                final String errorMessage = e.getMessage();
+                transactionTemplate.executeWithoutResult(status -> {
+                    failedFile.setStatus("FAILED");
+                    failedFile.setErrorMessage(errorMessage);
+                    uploadedFileInfoRepository.save(failedFile);
+                });
             }
 
             throw e;
