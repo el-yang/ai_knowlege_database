@@ -16,7 +16,7 @@
 - Tavily 联网搜索（可选）
 - Redis 请求限流
 - React 18 + Vite 单页前端，构建产物直接打进 Spring Boot 静态资源
-- 结构化耗时日志：上传链六段计时、向量缓存命中率、失败阶段定位
+- 结构化耗时日志：上传链五段计时、向量缓存命中率、失败阶段定位
 - 多阶段 Docker 镜像与 GitHub Actions CI/CD（构建、校验、推送 ACR、SSH 部署）
 
 ## 技术栈
@@ -25,6 +25,7 @@
 | --- | --- |
 | 后端 | Java 17、Spring Boot 3.5、Spring MVC |
 | 数据访问 | Spring Data JPA、Hibernate |
+| 数据库迁移 | Flyway（`src/main/resources/db/migration`） |
 | 数据库 | PostgreSQL 16、pgvector |
 | 缓存/限流 | Redis 7 |
 | 大模型 | 天翼 AI 开放平台 `Xing4.1-Preview` 或 OpenRouter |
@@ -127,6 +128,16 @@ macOS / Linux：
 
 打开 <http://localhost:8080>。
 
+## 数据库迁移
+
+表结构由 Flyway 管理，脚本位于 `src/main/resources/db/migration`，应用启动时自动按版本执行，执行记录写入 `flyway_schema_history`。`spring.jpa.hibernate.ddl-auto` 已固定为 `validate`，运行时不再执行任何 DDL。
+
+- `V1__baseline_schema.sql`：9 个实体对应的基础表结构（不包含向量列）。
+- `V2__add_embedding_columns_and_hnsw_indexes.sql`：安装 `vector` 扩展、为两张切片表添加 `embedding vector(768)` 列，并创建 `vector_cosine_ops` 的 HNSW 索引（`m=16, ef_construction=64`）。
+- 存量库（已由旧 `ddl-auto=update` 建表、且没有 `flyway_schema_history`）：`baseline-on-migrate` 会以 `version=1` 打基线并跳过 V1，只补跑 V2，无需手工对齐表结构。
+- 全新空库：不触发基线，从 V1 顺序执行。
+- 修改表结构时新增 `V<n>__<描述>.sql`（不要修改已执行过的脚本，否则校验和会不匹配）。`CREATE EXTENSION` 需要超级用户权限；若使用受限数据库账号，需由 DBA 预先安装 `vector` 扩展。
+
 ## 前端开发
 
 前端位于 `frontend/`，使用 React 18 + TypeScript + Vite 编写，构建产物输出到 `src/main/resources/static`。仓库中已包含最新的构建结果，因此只是运行应用的话不需要安装 Node。
@@ -205,7 +216,7 @@ frontend/src
 | `upload.chunk-overlap` | `100` | 相邻块重叠字符数，实际步进为 `chunk-size - chunk-overlap` |
 | `spring.servlet.multipart.max-file-size` | `20MB` | 单文件上限；Nginx 侧对应 `client_max_body_size 25m` |
 
-> 向量维度固定为 768（`nomic-embed-text` 的输出维度，对应 `vector(768)` 列）。更换维度不同的模型需要同时改列定义，否则写入报错。
+> 向量维度固定为 768（`nomic-embed-text` 的输出维度，对应 `vector(768)` 列）。更换维度不同的模型需要新增 Flyway 迁移同时修改列定义，并重新生成全部向量，否则写入报错。
 >
 > 切片参数决定 chunk 文本内容，而缓存 key 是 `embedding:<model>:<sha256(文本)>`。改动 `chunk-size` / `chunk-overlap` 等同于让既有缓存全部失效，做冷热对照实验期间不要动。
 
@@ -304,8 +315,8 @@ Authorization: Bearer <token>
 每次上传成功输出一行 Key-Value（INFO，落在 `app.log`），不含文档内容，只有长度与计数：
 
 ```text
-event=upload_done fileId=20 type=pdf size=190711 chunks=80 totalMs=9193
-  saveInfoMs=2 extractMs=93 splitMs=0 saveChunksMs=135 initColumnMs=1 embeddingMs=8960
+event=upload_done fileId=20 type=pdf size=190711 chunks=80 totalMs=9192
+  saveInfoMs=2 extractMs=93 splitMs=0 saveChunksMs=135 embeddingMs=8960
   embedCalls=80 cacheHits=0 embedMs=8820 missEmbedMs=8820 dbUpdateMs=136 avgEmbedMs=110.25 avgMissMs=110.25
 ```
 
@@ -313,8 +324,8 @@ event=upload_done fileId=20 type=pdf size=190711 chunks=80 totalMs=9193
 
 | 字段 | 含义 |
 | --- | --- |
-| `totalMs` | 六段累计耗时（StopWatch 口径，不含成功状态的最终回写与响应组装） |
-| `saveInfoMs` / `extractMs` / `splitMs` / `saveChunksMs` / `initColumnMs` / `embeddingMs` | 六段耗时。`extractMs` 含文本归一化 |
+| `totalMs` | 五段累计耗时（StopWatch 口径，不含成功状态的最终回写与响应组装） |
+| `saveInfoMs` / `extractMs` / `splitMs` / `saveChunksMs` / `embeddingMs` | 五段耗时。`extractMs` 含文本归一化 |
 | `embedCalls` | 本次调用的向量化次数（等于 chunk 数） |
 | `cacheHits` | 其中命中 Redis 缓存的次数 |
 | `embedMs` | 向量化累计耗时（命中 + 回源） |
@@ -550,6 +561,7 @@ src/main/java/org/aiknowledgebase
 
 src/main/resources
 ├── application.yml
+├── db/migration/        # Flyway 迁移脚本（V1 baseline、V2 pgvector 列与 HNSW 索引）
 ├── logback-spring.xml   # 控制台 + logs/app.log(INFO) + logs/debug.log(DEBUG)
 └── static/              # 前端构建产物（index.html + assets）
 

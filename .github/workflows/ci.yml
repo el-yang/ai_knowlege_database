@@ -41,7 +41,8 @@ jobs:
     timeout-minutes: 15
     services:
       postgres:
-        image: postgres:16
+        # Flyway V2 需要 pgvector 扩展，官方 postgres:16 镜像不包含
+        image: pgvector/pgvector:pg16
         env:
           POSTGRES_DB: ai_kb
           POSTGRES_USER: postgres
