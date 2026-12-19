@@ -23,12 +23,11 @@ public class FileUploadService {
 
     private static final Logger log = LoggerFactory.getLogger(FileUploadService.class);
 
-    /* 六段计时任务名，供 StopWatch 与日志字段复用，避免字符串散落 */
+    /* 五段计时任务名，供 StopWatch 与日志字段复用，避免字符串散落 */
     private static final String STAGE_SAVE_INFO = "saveInfo";
     private static final String STAGE_EXTRACT = "extract";
     private static final String STAGE_SPLIT = "split";
     private static final String STAGE_SAVE_CHUNKS = "saveChunks";
-    private static final String STAGE_INIT_COLUMN = "initColumn";
     private static final String STAGE_EMBEDDING = "embedding";
 
     @Value("${upload.chunk-size:800}")
@@ -91,7 +90,7 @@ public class FileUploadService {
 
             stopWatch.start(STAGE_EXTRACT);
             // extract 段 = 文本抽取 + normalizeText。
-            // normalizeText 是三次整串替换，单独占一段会让六段口径失真，故并入抽取阶段。
+            // normalizeText 是三次整串替换，单独占一段会让分段口径失真，故并入抽取阶段。
             String text = normalizeText(fileTextExtractorService.extractText(file));
 
             if (text.isBlank()) {
@@ -119,10 +118,6 @@ public class FileUploadService {
             });
             stopWatch.stop();
 
-            stopWatch.start(STAGE_INIT_COLUMN);
-            initUploadedChunkVectorColumn();
-            stopWatch.stop();
-
             stopWatch.start(STAGE_EMBEDDING);
             embeddingStats = buildEmbeddingsForFile(savedFile.getId());
             stopWatch.stop();
@@ -136,7 +131,7 @@ public class FileUploadService {
             // 一行 KV 汇总：可直接 grep "event=upload_done"，也可被日志采集按 = 解析。
             // 不含文档内容，只有长度与计数。
             log.info("event=upload_done fileId={} type={} size={} chunks={} totalMs={} "
-                            + "saveInfoMs={} extractMs={} splitMs={} saveChunksMs={} initColumnMs={} embeddingMs={} "
+                            + "saveInfoMs={} extractMs={} splitMs={} saveChunksMs={} embeddingMs={} "
                             + "embedCalls={} cacheHits={} embedMs={} missEmbedMs={} dbUpdateMs={} avgEmbedMs={} avgMissMs={}",
                     savedFile.getId(),
                     fileType,
@@ -147,7 +142,6 @@ public class FileUploadService {
                     phaseMs(stopWatch, STAGE_EXTRACT),
                     phaseMs(stopWatch, STAGE_SPLIT),
                     phaseMs(stopWatch, STAGE_SAVE_CHUNKS),
-                    phaseMs(stopWatch, STAGE_INIT_COLUMN),
                     phaseMs(stopWatch, STAGE_EMBEDDING),
                     embeddingStats.calls(),
                     embeddingStats.cacheHits(),
@@ -207,7 +201,7 @@ public class FileUploadService {
     }
 
     /**
-     * 按任务名取该段耗时（毫秒）。六段任务名唯一，直接线性查找即可。
+     * 按任务名取该段耗时（毫秒）。五段任务名唯一，直接线性查找即可。
      */
     private static long phaseMs(StopWatch stopWatch, String taskName) {
         for (StopWatch.TaskInfo taskInfo : stopWatch.getTaskInfo()) {
@@ -281,18 +275,6 @@ public class FileUploadService {
         }
 
         return chunks;
-    }
-
-    /**
-     * 给上传文件 chunk 表增加 PGVector 字段。
-     */
-    private void initUploadedChunkVectorColumn() {
-        jdbcTemplate.execute("CREATE EXTENSION IF NOT EXISTS vector");
-
-        String sql = "ALTER TABLE kb_uploaded_file_chunk " +
-                "ADD COLUMN IF NOT EXISTS embedding vector(" + EmbeddingService.VECTOR_DIM + ")";
-
-        jdbcTemplate.execute(sql);
     }
 
     /**

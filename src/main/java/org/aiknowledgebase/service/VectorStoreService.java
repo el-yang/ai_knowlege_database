@@ -19,25 +19,10 @@ public class VectorStoreService {
     }
 
     /**
-     * 初始化 PGVector 字段。
-     * 当前使用 nomic-embed-text，所以字段类型是 vector(768)。
-     */
-
-    public void initVectorColumn() {
-        jdbcTemplate.execute("CREATE EXTENSION IF NOT EXISTS vector");
-
-        String sql = "ALTER TABLE kb_text_chunk " +
-                "ADD COLUMN IF NOT EXISTS embedding vector(" + EmbeddingService.VECTOR_DIM + ")";
-
-        jdbcTemplate.execute(sql);
-    }
-
-    /**
      * 为某个知识库下的所有文本切片生成 embedding，并写入 PGVector。
+     * pgvector 扩展、embedding 列与索引由 Flyway 迁移维护。
      */
     public int buildEmbeddings(Long knowledgeBaseId) {
-        initVectorColumn();
-
         String querySql = """
                 SELECT id, content
                 FROM kb_text_chunk
@@ -73,8 +58,6 @@ public class VectorStoreService {
         return count;
     }
     public List<ChunkSearchResult> searchUploadedFileChunksWithOverview(Long uploadedFileId, String query, int topK) {
-        initUploadedChunkVectorColumn();
-
         double[] queryEmbedding = embeddingService.embed(query);
         String queryVector = embeddingService.toVectorLiteral(queryEmbedding);
 
@@ -139,9 +122,6 @@ public class VectorStoreService {
      * 根据用户问题，在某个知识库中检索最相关的文本切片。
      */
     public List<ChunkSearchResult> searchSimilarChunks(Long knowledgeBaseId, String query, int topK) {
-        initVectorColumn();
-        initUploadedChunkVectorColumn();
-
         double[] queryEmbedding = embeddingService.embed(query);
         String queryVector = embeddingService.toVectorLiteral(queryEmbedding);
 
@@ -193,17 +173,7 @@ public class VectorStoreService {
      */
     private record ChunkRow(Long id, String content) {
     }
-    private void initUploadedChunkVectorColumn() {
-        jdbcTemplate.execute("CREATE EXTENSION IF NOT EXISTS vector");
-
-        String sql = "ALTER TABLE kb_uploaded_file_chunk " +
-                "ADD COLUMN IF NOT EXISTS embedding vector(" + EmbeddingService.VECTOR_DIM + ")";
-
-        jdbcTemplate.execute(sql);
-    }
     public List<ChunkSearchResult> searchSimilarUploadedFileChunks(Long uploadedFileId, String query, int topK) {
-        initUploadedChunkVectorColumn();
-
         double[] queryEmbedding = embeddingService.embed(query);
         String queryVector = embeddingService.toVectorLiteral(queryEmbedding);
 
